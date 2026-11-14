@@ -1,0 +1,119 @@
+name: home-server
+
+# Every service that touches media sees ${DATA_DIR} at the *same* path as the host,
+# so the absolute symlinks Decypharr writes resolve identically everywhere.
+# Decypharr creates its FUSE mount inside ${DATA_DIR} with rshared propagation;
+# the other containers bind it rslave so they pick that mount up (even after a
+# Decypharr restart).
+
+x-linuxserver-env: &linuxserver-env
+  PUID: ${PUID}
+  PGID: ${PGID}
+  TZ: ${TZ}
+
+x-media-volume: &media-volume ${DATA_DIR}:${DATA_DIR}:rslave
+
+x-needs-mount: &needs-mount
+  decypharr:
+    condition: service_healthy
+
+services:
+  decypharr:
+    image: cy01/blackhole:latest
+    container_name: decypharr
+    environment:
+      TZ: ${TZ}
+    ports:
+      - 8282:8282
+    volumes:
+      - ./services/decypharr/config:/app
+      - ./cache/decypharr:/cache
+      - ${DATA_DIR}:${DATA_DIR}:rshared
+    devices:
+      - /dev/fuse:/dev/fuse:rwm
+    cap_add:
+      - SYS_ADMIN
+    security_opt:
+      - apparmor:unconfined
+    healthcheck:
+      test: ["CMD-SHELL", "grep -qs ' ${DATA_DIR}/decypharr ' /proc/mounts"]
+      interval: 15s
+      timeout: 5s
+      start_period: 60s
+    restart: unless-stopped
+
+  flaresolverr:
+    image: ghcr.io/flaresolverr/flaresolverr:latest
+    container_name: flaresolverr
+    environment:
+      LOG_LEVEL: info
+      TZ: ${TZ}
+    ports:
+      - 8191:8191
+    restart: unless-stopped
+
+  prowlarr:
+    image: lscr.io/linuxserver/prowlarr:latest
+    container_name: prowlarr
+    depends_on:
+      - flaresolverr
+    environment: *linuxserver-env
+    ports:
+      - 9696:9696
+    volumes:
+      - ./services/prowlarr/config:/config
+    restart: unless-stopped
+
+  radarr:
+    image: lscr.io/linuxserver/radarr:latest
+    container_name: radarr
+    depends_on: *needs-mount
+    environment: *linuxserver-env
+    ports:
+      - 7878:7878
+    volumes:
+      - ./services/radarr/config:/config
+      - *media-volume
+    restart: unless-stopped
+
+  sonarr:
+    image: lscr.io/linuxserver/sonarr:latest
+    container_name: sonarr
+    depends_on: *needs-mount
+    environment: *linuxserver-env
+    ports:
+      - 8989:8989
+    volumes:
+      - ./services/sonarr/config:/config
+      - *media-volume
+    restart: unless-stopped
+
+  seerr:
+    image: ghcr.io/seerr-team/seerr:latest
+    init: true
+    container_name: seerr
+    depends_on:
+      - radarr
+      - sonarr
+      - jellyfin
+    environment:
+      LOG_LEVEL: info
+      TZ: ${TZ}
+    ports:
+      - 5055:5055
+    volumes:
+      - ./services/seerr/config:/app/config
+    restart: unless-stopped
+
+  jellyfin:
+    image: lscr.io/linuxserver/jellyfin:latest
+    container_name: jellyfin
+    depends_on: *needs-mount
+    environment: *linuxserver-env
+    ports:
+      - 8096:8096
+      - 7359:7359/udp # client auto-discovery on the LAN
+    volumes:
+      - ./services/jellyfin/config:/config
+      - *media-volume
+    restart: unless-stopped

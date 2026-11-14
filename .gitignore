@@ -1,0 +1,11 @@
+# Runtime state written by the containers (databases, logs, API keys, Real-Debrid token)
+services/*/config/
+
+# Local secrets / per-host settings
+.env
+
+# Caches and media (the real media lives on the server under DATA_DIR)
+cache/
+media/
+
+.DS_Store
