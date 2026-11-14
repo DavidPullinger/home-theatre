@@ -41,23 +41,33 @@ host, so Decypharr's absolute symlinks resolve everywhere. Decypharr binds it `r
 `symlinks/` and `media/` must stay on the same filesystem. Radarr/Sonarr hardlink the symlinks
 into the library; if hardlinking fails they would *copy*, which streams the whole file from Real-Debrid.
 
-## Setup from scratch
+## Setup from scratch (clean Debian 13)
 
 ```bash
-# on the server
-git clone … ~/home-server   # or ./scripts/sync.sh from the Mac
+# 1. get the repo onto the server (git clone, or ./scripts/sync.sh from another machine)
 cd ~/home-server
-sudo ./provision.sh --nvidia      # Docker, Tailscale, NVIDIA toolkit, data dirs; reboot after --nvidia
+
+# 2. packages, Docker, Tailscale, data dirs. Creates .env from .env.example.
+#    --nvidia adds the driver + container toolkit and enables docker-compose.nvidia.yml
+#    (Jellyfin GPU transcoding); reboot afterwards. Omit it without an NVIDIA GPU.
+sudo ./provision.sh --nvidia
+
+# 3. edit .env: PUID/PGID (`id`), TZ, DATA_DIR (biggest disk), ADMIN_USER/ADMIN_PASSWORD,
+#    REAL_DEBRID_API_KEY (https://real-debrid.com/apitoken)
+
+# 4. render configs, start everything and wire it together (safe to re-run)
+python3 scripts/bootstrap.py
+
+# 5. remote access
 sudo tailscale up
-cp templates/decypharr.config.json services/decypharr/config/config.json   # fill in RD key etc.
-docker compose up -d
 ```
 
 ## Day to day
 
 ```bash
-./scripts/sync.sh --up      # from the Mac: push repo changes and restart changed services
+./scripts/sync.sh --up      # from your laptop: push repo changes and restart changed services
 ```
 
-Runtime state (`services/*/config`, `.env`, `cache/`) lives only on the server and is never
-overwritten by `sync.sh`.
+Runtime state (`services/*/config`, `.env`) lives only on the server and is never
+overwritten by `sync.sh`. `bootstrap.py` regenerates Decypharr's `config.json` from
+`templates/decypharr.config.json` + `.env` on every run.

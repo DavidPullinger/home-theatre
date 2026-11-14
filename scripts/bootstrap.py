@@ -4,8 +4,7 @@
     python3 scripts/bootstrap.py           # fill .env, write Decypharr config, compose up, wire apps
 
 Steps:
-  1. .env: add keys missing vs .env.example, generate blank *_API_KEY values,
-     pull REAL_DEBRID_API_KEY from an existing Decypharr config.
+  1. .env: add keys missing vs .env.example, generate blank *_API_KEY values.
   2. Render services/decypharr/config/config.json from templates/ + .env.
   3. docker compose up -d, wait for every service.
   4. Radarr/Sonarr: login, root folder, Decypharr download client, 4K→1080p profile.
@@ -83,16 +82,10 @@ def prepare_env():
     for key in ("RADARR_API_KEY", "SONARR_API_KEY", "PROWLARR_API_KEY"):
         if not env.get(key):
             set_env(key, secrets.token_hex(16))
-    if not env.get("REAL_DEBRID_API_KEY") and DECYPHARR_CONFIG.exists():
-        existing = json.loads(DECYPHARR_CONFIG.read_text())
-        key = next((d.get("api_key") for d in existing.get("debrids", []) if d.get("api_key")), "")
-        if key:
-            set_env("REAL_DEBRID_API_KEY", key)
-
     env = read_env(ENV_FILE)
     missing = [k for k in ("ADMIN_USER", "ADMIN_PASSWORD", "REAL_DEBRID_API_KEY") if not env.get(k)]
     if missing:
-        sys.exit(f"Set {', '.join(missing)} in {ENV_FILE} (scripts/set-admin-password.sh for the password)")
+        sys.exit(f"Set {', '.join(missing)} in {ENV_FILE}")
     return env
 
 
@@ -297,7 +290,8 @@ def setup_jellyfin(env):
 
     if not info.get("StartupWizardCompleted"):
         api.post("/Startup/Configuration", {
-            "UICulture": "en-US", "MetadataCountryCode": "ZA", "PreferredMetadataLanguage": "en"})
+            "UICulture": "en-US", "MetadataCountryCode": env["METADATA_COUNTRY"],
+            "PreferredMetadataLanguage": "en"})
         api.get("/Startup/User")
         api.post("/Startup/User", {"Name": env["ADMIN_USER"], "Password": env["ADMIN_PASSWORD"]})
         api.post("/Startup/RemoteAccess", {"EnableRemoteAccess": True, "EnableAutomaticPortMapping": False})

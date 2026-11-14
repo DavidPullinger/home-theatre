@@ -4,9 +4,6 @@
 #
 #   sudo ./provision.sh            # base: Docker, Tailscale, rsync, data dirs
 #   sudo ./provision.sh --nvidia   # + NVIDIA driver & container toolkit (reboot afterwards)
-#
-# The media data lives on its own ext4 partition labelled "hs-data" (see
-# scripts/reclaim-windows-partition.sh). If it exists it is mounted at DATA_DIR.
 set -euo pipefail
 
 WITH_NVIDIA=false
@@ -22,7 +19,7 @@ if [[ $EUID -ne 0 ]]; then
   exit 1
 fi
 
-TARGET_USER="${SUDO_USER:?run via sudo}"
+TARGET_USER="${SUDO_USER:?run via sudo from the account that will run the stack}"
 REPO_DIR="$(cd "$(dirname "$0")" && pwd)"
 CODENAME="$(. /etc/os-release && echo "$VERSION_CODENAME")"
 
@@ -40,18 +37,7 @@ apt-get update
 apt-get full-upgrade -y
 # The -amd64 metapackage tracks the newest kernel; per-version headers for an old
 # running kernel disappear from the mirror once a new point release lands.
-apt-get install -y ca-certificates curl gnupg rsync git jq sqlite3 fuse3 gdisk efibootmgr linux-headers-amd64
-
-log "Boot straight into Debian"
-# No dual-boot menu entries: os-prober would add Windows (and could put it first).
-sed -i 's/^#\?GRUB_DISABLE_OS_PROBER=.*/GRUB_DISABLE_OS_PROBER=true/' /etc/default/grub
-sed -i 's/^GRUB_DEFAULT=.*/GRUB_DEFAULT=0/; s/^GRUB_TIMEOUT=.*/GRUB_TIMEOUT=2/' /etc/default/grub
-update-grub
-# Firmware boot order: Debian's shim first.
-if debian_entry="$(efibootmgr | sed -n 's/^Boot\([0-9A-F]\{4\}\)\* debian\b.*/\1/p' | head -1)" && [[ -n "$debian_entry" ]]; then
-  rest="$(efibootmgr | sed -n 's/^BootOrder: //p' | tr ',' '\n' | grep -vx "$debian_entry" | paste -sd, -)"
-  efibootmgr -q -o "$debian_entry${rest:+,$rest}"
-fi
+apt-get install -y ca-certificates curl gnupg rsync git jq sqlite3 fuse3 linux-headers-amd64
 
 log "Docker (official repo)"
 install -m 0755 -d /etc/apt/keyrings
@@ -91,19 +77,9 @@ if $WITH_NVIDIA; then
   apt-get install -y nvidia-container-toolkit
   nvidia-ctk runtime configure --runtime=docker
   systemctl restart docker
+  grep -q '^COMPOSE_FILE=' "$REPO_DIR/.env" \
+    || echo 'COMPOSE_FILE=docker-compose.yml:docker-compose.nvidia.yml' >> "$REPO_DIR/.env"
   echo "!! Reboot required to load the NVIDIA driver (replaces nouveau)."
-fi
-
-log "Data partition"
-install -d "$DATA_DIR"
-if data_uuid="$(blkid -L hs-data 2>/dev/null)" && data_uuid="$(blkid -s UUID -o value "$data_uuid")"; then
-  if ! grep -q "$data_uuid" /etc/fstab; then
-    echo "UUID=$data_uuid $DATA_DIR ext4 defaults,noatime 0 2" >> /etc/fstab
-    systemctl daemon-reload
-  fi
-  mountpoint -q "$DATA_DIR" || mount "$DATA_DIR"
-else
-  echo "(no hs-data partition yet; $DATA_DIR stays on the root filesystem)"
 fi
 
 log "Data directories under $DATA_DIR"

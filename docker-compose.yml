@@ -121,16 +121,7 @@ services:
     image: lscr.io/linuxserver/jellyfin:latest
     container_name: jellyfin
     depends_on: *needs-mount
-    environment:
-      <<: *linuxserver-env
-      NVIDIA_DRIVER_CAPABILITIES: compute,video,utility
-    deploy:
-      resources:
-        reservations:
-          devices:
-            - driver: nvidia
-              count: all
-              capabilities: [gpu]
+    environment: *linuxserver-env
     ports:
       - 8096:8096
       - 7359:7359/udp # client auto-discovery on the LAN
