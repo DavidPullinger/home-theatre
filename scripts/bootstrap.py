@@ -241,7 +241,7 @@ def servarr_login(api, v, env, app):
     access = {
         "authenticationRequired": "disabledForLocalAddresses" if trusted else "enabled",
         "allowedHosts": ",".join(INTERNAL_HOSTS + trusted) if trusted else "",
-        "trustCgnatIpAddresses": bool(trusted) and env.get("TRUST_TAILSCALE", "").lower() == "true",
+        "trustCgnatIpAddresses": False,  # moot: behind Caddy every client looks local
     }
     host = api.get(f"/api/{v}/config/host")
     changed = any(host.get(k) != val for k, val in access.items())
