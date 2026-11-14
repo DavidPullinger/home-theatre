@@ -44,6 +44,9 @@ PROFILE_ALLOWED = {
 # Releases matching these are rejected outright (score below the profile minimum).
 REJECT_FORMATS = {"Upscaled": r"\b(AI[ ._-]?)?upscal(e|ed|ing)\b"}
 
+# Host names the containers use to reach the arrs; always allowed when TRUSTED_HOSTNAMES is set.
+INTERNAL_HOSTS = ["localhost", "127.0.0.1", "radarr", "sonarr", "prowlarr"]
+
 JELLYFIN_AUTH = 'MediaBrowser Client="home-server-bootstrap", Device="home-server", DeviceId="home-server-bootstrap", Version="1.0"'
 
 
@@ -188,11 +191,22 @@ def upsert_provider(api, path, name, build):
 
 # --- Servarr (Radarr/Sonarr/Prowlarr) ---------------------------------------
 
-def servarr_login(api, v, env):
+def servarr_login(api, v, env, app):
+    """Forms login, skipped for local addresses when TRUSTED_HOSTNAMES is set.
+
+    Skipping needs an allowedHosts list, which is strict: any other Host header gets a 400,
+    so the container names the apps use to reach each other are always added."""
+    trusted = [h.strip() for h in env.get("TRUSTED_HOSTNAMES", "").split(",") if h.strip()]
+    access = {
+        "authenticationRequired": "disabledForLocalAddresses" if trusted else "enabled",
+        "allowedHosts": ",".join(INTERNAL_HOSTS + trusted) if trusted else "",
+        "trustCgnatIpAddresses": bool(trusted) and env.get("TRUST_TAILSCALE", "").lower() == "true",
+    }
     host = api.get(f"/api/{v}/config/host")
+    changed = any(host.get(k) != val for k, val in access.items())
     host.update(
+        access,
         authenticationMethod="forms",
-        authenticationRequired="enabled",
         analyticsEnabled=False,
         logLevel="info",
         username=env["ADMIN_USER"],
@@ -200,6 +214,10 @@ def servarr_login(api, v, env):
         passwordConfirmation=env["ADMIN_PASSWORD"],
     )
     api.put(f"/api/{v}/config/host/{host['id']}", host)
+    if changed:  # only read at startup
+        subprocess.run(["docker", "restart", app], check=True, capture_output=True)
+        time.sleep(3)
+        api.wait(f"/api/{v}/system/status")
 
 
 def setup_arr(app, port, env):
@@ -207,7 +225,7 @@ def setup_arr(app, port, env):
     key = env[f"{app.upper()}_API_KEY"]
     api = Api(f"http://localhost:{port}", {"X-Api-Key": key})
     api.wait("/api/v3/system/status")
-    servarr_login(api, "v3", env)
+    servarr_login(api, "v3", env, app)
 
     # Decypharr only creates its category folder on the first grab; the arr health check wants it now.
     Path(env["DATA_DIR"], "symlinks", app).mkdir(parents=True, exist_ok=True)
@@ -275,7 +293,7 @@ def setup_prowlarr(env):
     log("prowlarr")
     api = Api("http://localhost:9696", {"X-Api-Key": env["PROWLARR_API_KEY"]})
     api.wait("/api/v1/system/status")
-    servarr_login(api, "v1", env)
+    servarr_login(api, "v1", env, "prowlarr")
 
     tag = by(api.get("/api/v1/tag"), "label", "flaresolverr") or api.post("/api/v1/tag", {"label": "flaresolverr"})
 

@@ -63,7 +63,6 @@ services:
       <<: *linuxserver-env
       PROWLARR__AUTH__APIKEY: ${PROWLARR_API_KEY}
       PROWLARR__AUTH__METHOD: Forms
-      PROWLARR__AUTH__REQUIRED: Enabled
     ports:
       - 9696:9696
     volumes:
@@ -78,7 +77,6 @@ services:
       <<: *linuxserver-env
       RADARR__AUTH__APIKEY: ${RADARR_API_KEY}
       RADARR__AUTH__METHOD: Forms
-      RADARR__AUTH__REQUIRED: Enabled
     ports:
       - 7878:7878
     volumes:
@@ -94,7 +92,6 @@ services:
       <<: *linuxserver-env
       SONARR__AUTH__APIKEY: ${SONARR_API_KEY}
       SONARR__AUTH__METHOD: Forms
-      SONARR__AUTH__REQUIRED: Enabled
     ports:
       - 8989:8989
     volumes:

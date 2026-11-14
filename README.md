@@ -31,6 +31,10 @@ Seerr ──request──▶ Radarr / Sonarr ──search──▶ Prowlarr (+Fl
 Log in everywhere with `ADMIN_USER` / `ADMIN_PASSWORD` from `.env` (Seerr: "Sign in with Jellyfin").
 Remotely, use the server's Tailscale name, e.g. `http://<host>:8096` for Jellyfin and `:5055` for Seerr.
 
+To skip the Radarr/Sonarr/Prowlarr login at home, list the names/IPs you use to reach the server in
+`TRUSTED_HOSTNAMES` (and set `TRUST_TAILSCALE=true` to count tailnet devices as home), then re-run
+`bootstrap.py`. With the list set, the arrs refuse any host name that isn't on it.
+
 ## Choices baked into bootstrap.py
 
 - **Quality**: one "4K (1080p fallback)" profile; no remuxes; AI-upscaled releases rejected.
