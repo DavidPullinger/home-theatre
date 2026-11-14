@@ -7,7 +7,7 @@ Steps:
   1. .env: add keys missing vs .env.example, generate blank *_API_KEY values.
   2. Render services/decypharr/config/config.json from templates/ + .env
      (keeping secrets Decypharr generated on first start).
-  3. docker compose up -d, wait for every service.
+  3. docker compose up -d, wait for every service; create Decypharr's login.
   4. Radarr/Sonarr: login, root folder, Decypharr download client, 4K→1080p profile
      capped at MAX_BITRATE_MBPS, AI upscales rejected.
   5. Prowlarr: login, FlareSolverr proxy, public indexers, sync to Radarr/Sonarr.
@@ -109,8 +109,9 @@ def render_decypharr_config(env):
     existing = json.loads(DECYPHARR_CONFIG.read_text()) if DECYPHARR_CONFIG.exists() else {}
     cfg = merged(existing, json.loads((ROOT / "templates/decypharr.config.json").read_text()))
     data = env["DATA_DIR"]
-    cfg["username"] = env["ADMIN_USER"]
-    cfg["password"] = env["ADMIN_PASSWORD"]
+    # Decypharr 2.7 keeps the login in auth.json (see setup_decypharr); these keys are ignored.
+    cfg.pop("username", None)
+    cfg.pop("password", None)
     for debrid in cfg["debrids"]:
         debrid["api_key"] = env["REAL_DEBRID_API_KEY"]
     cfg["mount"]["mount_path"] = f"{data}/decypharr"
@@ -187,6 +188,36 @@ def upsert_provider(api, path, name, build):
         api.put(f"{path}/{existing['id']}?forceSave=true", {**body, "id": existing["id"]})
     else:
         api.post(f"{path}?forceSave=true", body)
+
+
+# --- Decypharr ---------------------------------------------------------------
+
+class _NoRedirect(urllib.request.HTTPRedirectHandler):
+    def redirect_request(self, *args):
+        return None
+
+
+def setup_decypharr(env):
+    """Create the login from .env. Until a user exists, anyone can open /register and pick one."""
+    log("decypharr")
+    base = "http://localhost:8282"
+    Api(base).wait("/")
+    opener = urllib.request.build_opener(_NoRedirect)
+
+    def status(path, form=None):
+        data = urllib.parse.urlencode(form).encode() if form else None
+        try:
+            with opener.open(urllib.request.Request(base + path, data=data), timeout=10) as r:
+                return r.status, r.headers.get("Location")
+        except urllib.error.HTTPError as e:
+            return e.code, e.headers.get("Location")
+
+    if status("/")[1] != "/register":
+        return  # already set up; change the password in Decypharr's settings page
+    password = env["ADMIN_PASSWORD"]
+    code, _ = status("/register", {"username": env["ADMIN_USER"], "password": password, "confirmPassword": password})
+    if code >= 400 or status("/")[1] == "/register":
+        raise SystemExit(f"Decypharr registration failed ({code})")
 
 
 # --- Servarr (Radarr/Sonarr/Prowlarr) ---------------------------------------
@@ -451,6 +482,7 @@ def main():
     render_decypharr_config(env)
     log("docker compose up -d")
     subprocess.run(["docker", "compose", "up", "-d", "--remove-orphans"], cwd=ROOT, check=True)
+    setup_decypharr(env)
     setup_arr("radarr", 7878, env)
     setup_arr("sonarr", 8989, env)
     setup_prowlarr(env)

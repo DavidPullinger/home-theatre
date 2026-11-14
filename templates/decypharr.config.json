@@ -1,7 +1,5 @@
 {
   "use_auth": true,
-  "username": "admin",
-  "password": "CHANGE_ME",
   "debrids": [
     {
       "provider": "realdebrid",
