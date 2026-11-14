@@ -1,5 +1,6 @@
 {
   "use_auth": true,
+  "url_base": "/decypharr",
   "debrids": [
     {
       "provider": "realdebrid",

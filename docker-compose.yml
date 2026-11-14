@@ -1,5 +1,8 @@
 name: home-server
 
+# Caddy serves everything on port 80 by path (/, /jellyfin, /radarr, ...); see Caddyfile.
+# Only Jellyfin also keeps its own port, for TV/phone apps and LAN auto-discovery.
+#
 # Every service that touches media sees ${DATA_DIR} at the *same* path as the host,
 # so the absolute symlinks Decypharr writes resolve identically everywhere.
 # Decypharr creates its FUSE mount inside ${DATA_DIR} with rshared propagation;
@@ -25,8 +28,6 @@ services:
       PUID: ${PUID}
       PGID: ${PGID}
       TZ: ${TZ}
-    ports:
-      - 8282:8282
     volumes:
       - ./services/decypharr/config:/app
       - ${DATA_DIR}/cache:/cache
@@ -50,8 +51,6 @@ services:
     environment:
       LOG_LEVEL: info
       TZ: ${TZ}
-    ports:
-      - 8191:8191
     restart: unless-stopped
 
   prowlarr:
@@ -63,8 +62,7 @@ services:
       <<: *linuxserver-env
       PROWLARR__AUTH__APIKEY: ${PROWLARR_API_KEY}
       PROWLARR__AUTH__METHOD: Forms
-    ports:
-      - 9696:9696
+      PROWLARR__SERVER__URLBASE: /prowlarr
     volumes:
       - ./services/prowlarr/config:/config
     restart: unless-stopped
@@ -77,8 +75,7 @@ services:
       <<: *linuxserver-env
       RADARR__AUTH__APIKEY: ${RADARR_API_KEY}
       RADARR__AUTH__METHOD: Forms
-    ports:
-      - 7878:7878
+      RADARR__SERVER__URLBASE: /radarr
     volumes:
       - ./services/radarr/config:/config
       - *media-volume
@@ -92,8 +89,7 @@ services:
       <<: *linuxserver-env
       SONARR__AUTH__APIKEY: ${SONARR_API_KEY}
       SONARR__AUTH__METHOD: Forms
-    ports:
-      - 8989:8989
+      SONARR__SERVER__URLBASE: /sonarr
     volumes:
       - ./services/sonarr/config:/config
       - *media-volume
@@ -111,8 +107,6 @@ services:
     environment:
       LOG_LEVEL: info
       TZ: ${TZ}
-    ports:
-      - 5055:5055
     volumes:
       - ./services/seerr/config:/app/config
     restart: unless-stopped
@@ -128,4 +122,20 @@ services:
     volumes:
       - ./services/jellyfin/config:/config
       - *media-volume
+    restart: unless-stopped
+
+  caddy:
+    image: caddy:2
+    container_name: caddy
+    depends_on:
+      - seerr
+      - jellyfin
+      - radarr
+      - sonarr
+      - prowlarr
+      - decypharr
+    ports:
+      - 80:80
+    volumes:
+      - ./Caddyfile:/etc/caddy/Caddyfile:ro
     restart: unless-stopped

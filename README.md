@@ -19,17 +19,21 @@ Seerr ──request──▶ Radarr / Sonarr ──search──▶ Prowlarr (+Fl
 
 ## Services
 
-| Service | Port | Purpose |
+Caddy serves everything on port 80, one path per app, so `http://<server>/` works the same
+on the LAN (`<server>.local`) and over Tailscale (`<server>` or its `.ts.net` name):
+
+| Path | Service | Purpose |
 |---|---|---|
-| Jellyfin | 8096 | Library + playback |
-| Seerr | 5055 | Discover & request |
-| Radarr / Sonarr | 7878 / 8989 | Movies / series automation |
-| Prowlarr | 9696 | Indexers, synced to Radarr/Sonarr |
-| FlareSolverr | 8191 | Cloudflare bypass for some indexers |
-| Decypharr | 8282 | Fake qBittorrent → Real-Debrid, FUSE mount (WebDAV at `/webdav/`) |
+| `/` | Seerr | Discover & request |
+| `/jellyfin` | Jellyfin | Library + playback (also on port 8096 for TV/phone apps) |
+| `/radarr`, `/sonarr` | Radarr / Sonarr | Movies / series automation |
+| `/prowlarr` | Prowlarr | Indexers, synced to Radarr/Sonarr |
+| `/decypharr` | Decypharr | Fake qBittorrent → Real-Debrid, FUSE mount (WebDAV at `/decypharr/webdav/`) |
+| (internal) | FlareSolverr | Cloudflare bypass for some indexers |
 
 Log in everywhere with `ADMIN_USER` / `ADMIN_PASSWORD` from `.env` (Seerr: "Sign in with Jellyfin").
-Remotely, use the server's Tailscale name, e.g. `http://<host>:8096` for Jellyfin and `:5055` for Seerr.
+Set `SERVER_URL` (e.g. `http://<server>`) so Seerr's "Open in Radarr/Sonarr" and "Play on
+Jellyfin" links point there. Keep port 80 off the internet (no router port forwarding).
 
 To skip the Radarr/Sonarr/Prowlarr login at home, list the names/IPs you use to reach the server in
 `TRUSTED_HOSTNAMES` (and set `TRUST_TAILSCALE=true` to count tailnet devices as home), then re-run
@@ -38,6 +42,9 @@ To skip the Radarr/Sonarr/Prowlarr login at home, list the names/IPs you use to 
 ## Choices baked into bootstrap.py
 
 - **Quality**: one "4K (1080p fallback)" profile; no remuxes; AI-upscaled releases rejected.
+- **Minimum seeders**: `MIN_SEEDERS` (default 5), via Prowlarr's app profile. Indexer counts can
+  be stale or made up; if a grab sits at 0% in Radarr/Sonarr's queue, remove it there with
+  "Blocklist release" and it searches again.
 - **Bitrate cap**: `MAX_BITRATE_MBPS` (default 25) sets Radarr/Sonarr max sizes. Playback streams
   from Real-Debrid in real time, so keep it under the server's download speed.
 - **Jellyfin**: chapter/trickplay image extraction off (they'd read every file in full from
@@ -82,6 +89,7 @@ sudo tailscale up
 
 ```bash
 ./scripts/sync.sh --up      # from your laptop: push repo changes and restart changed services
+docker restart caddy        # on the server, after editing Caddyfile
 ```
 
 Runtime state (`services/*/config`, `.env`) lives only on the server and is never

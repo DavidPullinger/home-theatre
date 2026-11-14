@@ -7,12 +7,12 @@ Steps:
   1. .env: add keys missing vs .env.example, generate blank *_API_KEY values.
   2. Render services/decypharr/config/config.json from templates/ + .env
      (keeping secrets Decypharr generated on first start).
-  3. docker compose up -d, wait for every service; create Decypharr's login.
+  3. docker compose up -d (Caddy serves every app on port 80 by path); create Decypharr's login.
   4. Radarr/Sonarr: login, root folder, Decypharr download client, 4K→1080p profile
      capped at MAX_BITRATE_MBPS, AI upscales rejected.
-  5. Prowlarr: login, FlareSolverr proxy, public indexers, sync to Radarr/Sonarr.
-  6. Jellyfin: startup wizard (admin from .env), libraries, NVENC transcoding.
-  7. Seerr: sign in with the Jellyfin admin, libraries, Radarr/Sonarr.
+  5. Prowlarr: login, FlareSolverr proxy, public indexers, minimum seeders, sync to Radarr/Sonarr.
+  6. Jellyfin: startup wizard (admin from .env), /jellyfin base URL, libraries, NVENC transcoding.
+  7. Seerr: sign in with the Jellyfin admin, libraries, Radarr/Sonarr, links via SERVER_URL.
 """
 import http.cookiejar
 import json
@@ -43,6 +43,16 @@ PROFILE_ALLOWED = {
 
 # Releases matching these are rejected outright (score below the profile minimum).
 REJECT_FORMATS = {"Upscaled": r"\b(AI[ ._-]?)?upscal(e|ed|ing)\b"}
+
+# Behind Caddy (port 80) every app lives under its own path; the containers talk to
+# each other directly, e.g. http://radarr:7878/radarr.
+PORTS = {"radarr": 7878, "sonarr": 8989, "prowlarr": 9696}
+JELLYFIN_BASE = "/jellyfin"
+
+
+def internal_url(app):
+    return f"http://{app}:{PORTS[app]}/{app}"
+
 
 # Host names the containers use to reach the arrs; always allowed when TRUSTED_HOSTNAMES is set.
 INTERNAL_HOSTS = ["localhost", "127.0.0.1", "radarr", "sonarr", "prowlarr"]
@@ -118,8 +128,8 @@ def render_decypharr_config(env):
     cfg["mount"]["dfs"].update(uid=int(env["PUID"]), gid=int(env["PGID"]))
     cfg["download_folder"] = f"{data}/symlinks"
     cfg["arrs"] = [
-        {"name": "sonarr", "host": "http://sonarr:8989", "token": env["SONARR_API_KEY"]},
-        {"name": "radarr", "host": "http://radarr:7878", "token": env["RADARR_API_KEY"]},
+        {"name": "sonarr", "host": internal_url("sonarr"), "token": env["SONARR_API_KEY"]},
+        {"name": "radarr", "host": internal_url("radarr"), "token": env["RADARR_API_KEY"]},
     ]
     DECYPHARR_CONFIG.parent.mkdir(parents=True, exist_ok=True)
     DECYPHARR_CONFIG.write_text(json.dumps(cfg, indent=2) + "\n")
@@ -200,7 +210,7 @@ class _NoRedirect(urllib.request.HTTPRedirectHandler):
 def setup_decypharr(env):
     """Create the login from .env. Until a user exists, anyone can open /register and pick one."""
     log("decypharr")
-    base = "http://localhost:8282"
+    base = "http://localhost/decypharr"
     Api(base).wait("/")
     opener = urllib.request.build_opener(_NoRedirect)
 
@@ -212,11 +222,11 @@ def setup_decypharr(env):
         except urllib.error.HTTPError as e:
             return e.code, e.headers.get("Location")
 
-    if status("/")[1] != "/register":
+    if not (status("/")[1] or "").endswith("/register"):
         return  # already set up; change the password in Decypharr's settings page
     password = env["ADMIN_PASSWORD"]
     code, _ = status("/register", {"username": env["ADMIN_USER"], "password": password, "confirmPassword": password})
-    if code >= 400 or status("/")[1] == "/register":
+    if code >= 400 or (status("/")[1] or "").endswith("/register"):
         raise SystemExit(f"Decypharr registration failed ({code})")
 
 
@@ -251,10 +261,10 @@ def servarr_login(api, v, env, app):
         api.wait(f"/api/{v}/system/status")
 
 
-def setup_arr(app, port, env):
+def setup_arr(app, env):
     log(app)
     key = env[f"{app.upper()}_API_KEY"]
-    api = Api(f"http://localhost:{port}", {"X-Api-Key": key})
+    api = Api(f"http://localhost/{app}", {"X-Api-Key": key})
     api.wait("/api/v3/system/status")
     servarr_login(api, "v3", env, app)
 
@@ -271,8 +281,9 @@ def setup_arr(app, port, env):
         base = existing or by(api.get("/api/v3/downloadclient/schema"), "implementation", "QBittorrent")
         base.update(enable=True, priority=1, removeCompletedDownloads=True, removeFailedDownloads=True)
         return set_fields(base, {
-            "host": "decypharr", "port": 8282, "useSsl": False, "urlBase": "",
-            "username": f"http://{app}:{port}", "password": key, category_field: app,
+            # Decypharr reads the username as the arr's address and the password as its API key.
+            "host": "decypharr", "port": 8282, "useSsl": False, "urlBase": "/decypharr",
+            "username": internal_url(app), "password": key, category_field: app,
         })
 
     upsert_provider(api, "/api/v3/downloadclient", "Decypharr", client)
@@ -322,7 +333,7 @@ def setup_arr(app, port, env):
 
 def setup_prowlarr(env):
     log("prowlarr")
-    api = Api("http://localhost:9696", {"X-Api-Key": env["PROWLARR_API_KEY"]})
+    api = Api("http://localhost/prowlarr", {"X-Api-Key": env["PROWLARR_API_KEY"]})
     api.wait("/api/v1/system/status")
     servarr_login(api, "v1", env, "prowlarr")
 
@@ -353,13 +364,19 @@ def setup_prowlarr(env):
                       tags=[tag["id"]] if definition in FLARESOLVERR_INDEXERS else [])
         api.post("/api/v1/indexer?forceSave=true", schema)
 
-    for app, port in (("Radarr", 7878), ("Sonarr", 8989)):
-        def application(existing, app=app, port=port):
+    # Synced to every Radarr/Sonarr indexer. Indexer seeder counts can be stale, so this
+    # only weeds out the obviously dead torrents.
+    for profile in api.get("/api/v1/appprofile"):
+        if profile.get("minimumSeeders") != int(env["MIN_SEEDERS"]):
+            api.put(f"/api/v1/appprofile/{profile['id']}", {**profile, "minimumSeeders": int(env["MIN_SEEDERS"])})
+
+    for app in ("Radarr", "Sonarr"):
+        def application(existing, app=app):
             base = existing or by(api.get("/api/v1/applications/schema"), "implementation", app)
             base["syncLevel"] = "fullSync"
             return set_fields(base, {
-                "prowlarrUrl": "http://prowlarr:9696",
-                "baseUrl": f"http://{app.lower()}:{port}",
+                "prowlarrUrl": internal_url("prowlarr"),
+                "baseUrl": internal_url(app.lower()),
                 "apiKey": env[f"{app.upper()}_API_KEY"],
             })
 
@@ -374,16 +391,26 @@ def gpu_available():
                           capture_output=True).returncode == 0
 
 
+def jellyfin_api():
+    """Wait for Jellyfin on its own port and return an Api at whichever base URL it answers."""
+    deadline = time.time() + 300
+    while time.time() < deadline:
+        for base in (JELLYFIN_BASE, ""):
+            try:
+                with urllib.request.urlopen(f"http://localhost:8096{base}/System/Info/Public", timeout=5) as r:
+                    json.loads(r.read())  # a fresh server answers unknown paths with HTML
+                    return Api(f"http://localhost:8096{base}", {"Authorization": JELLYFIN_AUTH})
+            except (urllib.error.URLError, ConnectionError, TimeoutError, ValueError):
+                pass
+        time.sleep(3)
+    raise SystemExit("timed out waiting for Jellyfin")
+
+
 def setup_jellyfin(env):
     log("jellyfin")
-    api = Api("http://localhost:8096", {"Authorization": JELLYFIN_AUTH})
-    api.wait("/System/Info/Public")
-    while True:  # 503 while the server is still starting up
-        try:
-            info = api.get("/System/Info/Public")
-            break
-        except SystemExit:
-            time.sleep(3)
+    # Direct port, not Caddy: a fresh Jellyfin only answers at / until its base URL is set.
+    api = jellyfin_api()
+    info = api.get("/System/Info/Public")
 
     if not info.get("StartupWizardCompleted"):
         api.post("/Startup/Configuration", {
@@ -394,8 +421,18 @@ def setup_jellyfin(env):
         api.post("/Startup/RemoteAccess", {"EnableRemoteAccess": True, "EnableAutomaticPortMapping": False})
         api.post("/Startup/Complete")
 
-    auth = api.post("/Users/AuthenticateByName", {"Username": env["ADMIN_USER"], "Pw": env["ADMIN_PASSWORD"]})
-    api.headers["Authorization"] = f'{JELLYFIN_AUTH}, Token="{auth["AccessToken"]}"'
+    def sign_in():
+        auth = api.post("/Users/AuthenticateByName", {"Username": env["ADMIN_USER"], "Pw": env["ADMIN_PASSWORD"]})
+        api.headers["Authorization"] = f'{JELLYFIN_AUTH}, Token="{auth["AccessToken"]}"'
+
+    sign_in()
+    network = api.get("/System/Configuration/network")
+    if network.get("BaseUrl") != JELLYFIN_BASE:
+        network["BaseUrl"] = JELLYFIN_BASE
+        api.post("/System/Configuration/network", network)
+        subprocess.run(["docker", "restart", "jellyfin"], check=True, capture_output=True)
+        api = jellyfin_api()
+        sign_in()
 
     # Anything that reads whole files (chapter thumbnails, trickplay) would stream
     # every title from Real-Debrid, so keep it off.
@@ -439,29 +476,45 @@ def setup_jellyfin(env):
 
 def setup_seerr(env):
     log("seerr")
-    api = Api("http://localhost:5055")
+    api = Api("http://localhost")
     api.wait("/api/v1/status")
-    # Signing in with the Jellyfin admin both initialises Seerr and gives us a session.
-    login = {"username": env["ADMIN_USER"], "password": env["ADMIN_PASSWORD"]}
-    if api.get("/api/v1/settings/public").get("mediaServerType") != 2:  # 2 = Jellyfin
-        login.update(hostname="jellyfin", port=8096, useSsl=False, urlBase="", serverType=2,
-                     email=f"{env['ADMIN_USER']}@home-server.local")
-    api.post("/api/v1/auth/jellyfin", login)
+    server_url = env.get("SERVER_URL", "").rstrip("/")
+    if api.get("/api/v1/settings/public").get("mediaServerType") == 2:  # 2 = Jellyfin
+        # Already set up: use the API key, since signing in needs the Jellyfin address to be right.
+        settings = json.loads((ROOT / "services/seerr/config/settings.json").read_text())
+        api.headers["X-Api-Key"] = settings["main"]["apiKey"]
+    else:
+        # Signing in with the Jellyfin admin initialises Seerr and gives us a session.
+        api.post("/api/v1/auth/jellyfin", {
+            "username": env["ADMIN_USER"], "password": env["ADMIN_PASSWORD"],
+            "hostname": "jellyfin", "port": 8096, "useSsl": False, "urlBase": JELLYFIN_BASE,
+            "serverType": 2, "email": f"{env['ADMIN_USER']}@home-server.local"})
+
+    jellyfin = api.get("/api/v1/settings/jellyfin")
+    wanted = {"urlBase": JELLYFIN_BASE, "externalHostname": f"{server_url}{JELLYFIN_BASE}" if server_url else ""}
+    if any(jellyfin.get(k) != v for k, v in wanted.items()):
+        editable = ("ip", "port", "useSsl", "urlBase", "externalHostname", "jellyfinForgotPasswordUrl", "apiKey")
+        api.post("/api/v1/settings/jellyfin", {**{k: jellyfin[k] for k in editable if k in jellyfin}, **wanted})
+
+    main_settings = api.get("/api/v1/settings/main")
+    if main_settings.get("applicationUrl") != server_url:
+        api.post("/api/v1/settings/main", {"applicationUrl": server_url})  # merged server-side
 
     for library in api.post("/api/v1/settings/jellyfin/library/sync"):
         if not library.get("enabled"):
             api.put(f"/api/v1/settings/jellyfin/library/{library['id']}", {"enabled": True})
 
-    for app, port in (("radarr", 7878), ("sonarr", 8989)):
-        conn = {"hostname": app, "port": port, "apiKey": env[f"{app.upper()}_API_KEY"],
-                "useSsl": False, "baseUrl": ""}
+    for app in ("radarr", "sonarr"):
+        conn = {"hostname": app, "port": PORTS[app], "apiKey": env[f"{app.upper()}_API_KEY"],
+                "useSsl": False, "baseUrl": f"/{app}"}
         test = api.post(f"/api/v1/settings/{app}/test", conn)
         profile = by(test["profiles"], "name", PROFILE_NAME)
         root = test["rootFolders"][0]["path"]
         body = {**conn, "name": app.capitalize(), "activeProfileId": profile["id"],
                 "activeProfileName": profile["name"], "activeDirectory": root,
                 "is4k": False, "isDefault": True, "syncEnabled": True, "preventSearch": False,
-                "externalUrl": "", "tags": []}
+                # "Open in Radarr/Sonarr" links
+                "externalUrl": f"{server_url}/{app}" if server_url else "", "tags": []}
         if app == "radarr":
             body["minimumAvailability"] = "released"
         else:
@@ -483,8 +536,8 @@ def main():
     log("docker compose up -d")
     subprocess.run(["docker", "compose", "up", "-d", "--remove-orphans"], cwd=ROOT, check=True)
     setup_decypharr(env)
-    setup_arr("radarr", 7878, env)
-    setup_arr("sonarr", 8989, env)
+    setup_arr("radarr", env)
+    setup_arr("sonarr", env)
     setup_prowlarr(env)
     setup_jellyfin(env)
     setup_seerr(env)

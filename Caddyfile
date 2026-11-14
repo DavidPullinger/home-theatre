@@ -1,0 +1,40 @@
+# One address for everything: http://<server>/ (Seerr), /jellyfin, /radarr, /sonarr,
+# /prowlarr, /decypharr. Each app is configured with the matching base URL.
+# LAN/tailnet only: never forward port 80 from your router.
+{
+	admin off
+	auto_https off
+}
+
+# Radarr/Sonarr/Prowlarr treat any request with X-Forwarded-For as remote, which would
+# defeat TRUSTED_HOSTNAMES. Without it they see Caddy's address, which is local.
+(arr) {
+	reverse_proxy {args[0]} {
+		header_up -X-Forwarded-For
+	}
+}
+
+:80 {
+	handle /jellyfin* {
+		reverse_proxy jellyfin:8096
+	}
+	handle /radarr* {
+		import arr radarr:7878
+	}
+	handle /sonarr* {
+		import arr sonarr:8989
+	}
+	handle /prowlarr* {
+		import arr prowlarr:9696
+	}
+	handle /decypharr* {
+		reverse_proxy decypharr:8282 {
+			# Decypharr 2.7 leaves its url_base off its own redirects (/, /login, /register).
+			header_down Location ^/(login|register)?(\?.*)?$ /decypharr/$1$2
+		}
+	}
+	# Seerr can't run under a sub-path, so it gets the root.
+	handle {
+		reverse_proxy seerr:5055
+	}
+}
