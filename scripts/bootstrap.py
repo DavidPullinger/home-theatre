@@ -12,7 +12,7 @@ Steps:
      capped at MAX_BITRATE_MBPS, AI upscales rejected.
   5. Prowlarr: login, FlareSolverr proxy, public indexers, minimum seeders, sync to Radarr/Sonarr.
   6. Jellyfin: startup wizard (admin from .env), /jellyfin base URL, libraries, NVENC transcoding.
-  7. Seerr: sign in with the Jellyfin admin, libraries, Radarr/Sonarr, links via SERVER_URL.
+  7. Seerr: sign in with the Jellyfin admin, libraries, Radarr/Sonarr, relative links via Caddy.
 """
 import http.cookiejar
 import json
@@ -478,7 +478,6 @@ def setup_seerr(env):
     log("seerr")
     api = Api("http://localhost")
     api.wait("/api/v1/status")
-    server_url = env.get("SERVER_URL", "").rstrip("/")
     if api.get("/api/v1/settings/public").get("mediaServerType") == 2:  # 2 = Jellyfin
         # Already set up: use the API key, since signing in needs the Jellyfin address to be right.
         settings = json.loads((ROOT / "services/seerr/config/settings.json").read_text())
@@ -491,14 +490,12 @@ def setup_seerr(env):
             "serverType": 2, "email": f"{env['ADMIN_USER']}@home-server.local"})
 
     jellyfin = api.get("/api/v1/settings/jellyfin")
-    wanted = {"urlBase": JELLYFIN_BASE, "externalHostname": f"{server_url}{JELLYFIN_BASE}" if server_url else ""}
+    # Links are relative ("/jellyfin/..."): Seerr sits at / on the same Caddy host, so they
+    # work under whatever name you opened it with (LAN, tailnet short name, .ts.net...).
+    wanted = {"urlBase": JELLYFIN_BASE, "externalHostname": JELLYFIN_BASE}
     if any(jellyfin.get(k) != v for k, v in wanted.items()):
         editable = ("ip", "port", "useSsl", "urlBase", "externalHostname", "jellyfinForgotPasswordUrl", "apiKey")
         api.post("/api/v1/settings/jellyfin", {**{k: jellyfin[k] for k in editable if k in jellyfin}, **wanted})
-
-    main_settings = api.get("/api/v1/settings/main")
-    if main_settings.get("applicationUrl") != server_url:
-        api.post("/api/v1/settings/main", {"applicationUrl": server_url})  # merged server-side
 
     for library in api.post("/api/v1/settings/jellyfin/library/sync"):
         if not library.get("enabled"):
@@ -514,7 +511,7 @@ def setup_seerr(env):
                 "activeProfileName": profile["name"], "activeDirectory": root,
                 "is4k": False, "isDefault": True, "syncEnabled": True, "preventSearch": False,
                 # "Open in Radarr/Sonarr" links
-                "externalUrl": f"{server_url}/{app}" if server_url else "", "tags": []}
+                "externalUrl": f"/{app}", "tags": []}
         if app == "radarr":
             body["minimumAvailability"] = "released"
         else:

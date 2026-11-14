@@ -32,8 +32,8 @@ on the LAN (`<server>.local`) and over Tailscale (`<server>` or its `.ts.net` na
 | (internal) | FlareSolverr | Cloudflare bypass for some indexers |
 
 Log in everywhere with `ADMIN_USER` / `ADMIN_PASSWORD` from `.env` (Seerr: "Sign in with Jellyfin").
-Set `SERVER_URL` (e.g. `http://<server>`) so Seerr's "Open in Radarr/Sonarr" and "Play on
-Jellyfin" links point there. Keep port 80 off the internet (no router port forwarding).
+Seerr's "Open in Radarr/Sonarr" and "Play on Jellyfin" links are relative, so they work under
+whichever name you opened Seerr with. Keep port 80 off the internet (no router port forwarding).
 
 To skip the Radarr/Sonarr/Prowlarr login, list the names/IPs you use to reach the server in
 `TRUSTED_HOSTNAMES` and re-run `bootstrap.py`. Behind Caddy every LAN or tailnet client counts as
