@@ -5,9 +5,11 @@
 
 Steps:
   1. .env: add keys missing vs .env.example, generate blank *_API_KEY values.
-  2. Render services/decypharr/config/config.json from templates/ + .env.
+  2. Render services/decypharr/config/config.json from templates/ + .env
+     (keeping secrets Decypharr generated on first start).
   3. docker compose up -d, wait for every service.
-  4. Radarr/Sonarr: login, root folder, Decypharr download client, 4K→1080p profile.
+  4. Radarr/Sonarr: login, root folder, Decypharr download client, 4K→1080p profile
+     capped at MAX_BITRATE_MBPS, AI upscales rejected.
   5. Prowlarr: login, FlareSolverr proxy, public indexers, sync to Radarr/Sonarr.
   6. Jellyfin: startup wizard (admin from .env), libraries, NVENC transcoding.
   7. Seerr: sign in with the Jellyfin admin, libraries, Radarr/Sonarr.
@@ -30,7 +32,7 @@ DECYPHARR_CONFIG = ROOT / "services/decypharr/config/config.json"
 
 # Public torrent indexers (Prowlarr definition names). Cloudflare-fronted ones get FlareSolverr.
 INDEXERS = ["1337x", "thepiratebay", "yts", "eztv", "nyaasi", "uindex", "limetorrents"]
-FLARESOLVERR_INDEXERS = {"1337x"}
+FLARESOLVERR_INDEXERS = {"1337x", "eztv", "uindex"}
 
 # Quality profile: anything 1080p/2160p except remuxes (too heavy to stream remotely); 2160p preferred.
 PROFILE_NAME = "4K (1080p fallback)"
@@ -38,6 +40,9 @@ PROFILE_ALLOWED = {
     "radarr": ["WEB 1080p", "Bluray-1080p", "WEB 2160p", "Bluray-2160p"],
     "sonarr": ["HDTV-1080p", "WEB 1080p", "Bluray-1080p", "HDTV-2160p", "WEB 2160p", "Bluray-2160p"],
 }
+
+# Releases matching these are rejected outright (score below the profile minimum).
+REJECT_FORMATS = {"Upscaled": r"\b(AI[ ._-]?)?upscal(e|ed|ing)\b"}
 
 JELLYFIN_AUTH = 'MediaBrowser Client="home-server-bootstrap", Device="home-server", DeviceId="home-server-bootstrap", Version="1.0"'
 
@@ -89,8 +94,17 @@ def prepare_env():
     return env
 
 
+def merged(base, override):
+    out = dict(base)
+    for key, value in override.items():
+        out[key] = merged(out[key], value) if isinstance(value, dict) and isinstance(out.get(key), dict) else value
+    return out
+
+
 def render_decypharr_config(env):
-    cfg = json.loads((ROOT / "templates/decypharr.config.json").read_text())
+    # Template + .env win; keys Decypharr generated itself (session/strm secrets...) are kept.
+    existing = json.loads(DECYPHARR_CONFIG.read_text()) if DECYPHARR_CONFIG.exists() else {}
+    cfg = merged(existing, json.loads((ROOT / "templates/decypharr.config.json").read_text()))
     data = env["DATA_DIR"]
     cfg["username"] = env["ADMIN_USER"]
     cfg["password"] = env["ADMIN_PASSWORD"]
@@ -178,7 +192,9 @@ def servarr_login(api, v, env):
     host = api.get(f"/api/{v}/config/host")
     host.update(
         authenticationMethod="forms",
-        authenticationRequired="disabledForLocalAddresses",
+        authenticationRequired="enabled",
+        analyticsEnabled=False,
+        logLevel="info",
         username=env["ADMIN_USER"],
         password=env["ADMIN_PASSWORD"],
         passwordConfirmation=env["ADMIN_PASSWORD"],
@@ -192,6 +208,9 @@ def setup_arr(app, port, env):
     api = Api(f"http://localhost:{port}", {"X-Api-Key": key})
     api.wait("/api/v3/system/status")
     servarr_login(api, "v3", env)
+
+    # Decypharr only creates its category folder on the first grab; the arr health check wants it now.
+    Path(env["DATA_DIR"], "symlinks", app).mkdir(parents=True, exist_ok=True)
 
     root = f"{env['DATA_DIR']}/media/{'movies' if app == 'radarr' else 'tv'}"
     if not by(api.get("/api/v3/rootfolder"), "path", root):
@@ -209,9 +228,20 @@ def setup_arr(app, port, env):
 
     upsert_provider(api, "/api/v3/downloadclient", "Decypharr", client)
 
+    formats = {f["name"]: f for f in api.get("/api/v3/customformat")}
+    for name, regex in REJECT_FORMATS.items():
+        body = {"name": name, "includeCustomFormatWhenRenaming": False, "specifications": [{
+            "name": name, "implementation": "ReleaseTitleSpecification", "negate": False, "required": True,
+            "fields": [{"name": "value", "value": regex}]}]}
+        if name in formats:
+            api.put(f"/api/v3/customformat/{formats[name]['id']}", {**body, "id": formats[name]["id"]})
+        else:
+            api.post("/api/v3/customformat", body)
+
     profiles = api.get("/api/v3/qualityprofile")
     profile = by(profiles, "name", PROFILE_NAME) or api.get("/api/v3/qualityprofile/schema")
     allowed = PROFILE_ALLOWED[app]
+    allowed_qualities = set()
     cutoff = None
     for item in profile["items"]:
         name = item.get("name") or item["quality"]["name"]
@@ -220,11 +250,25 @@ def setup_arr(app, port, env):
             sub["allowed"] = item["allowed"]
         if item["allowed"]:
             cutoff = item.get("id") or item["quality"]["id"]  # items are ordered low → high
-    profile.update(name=PROFILE_NAME, upgradeAllowed=True, cutoff=cutoff)
+            allowed_qualities |= {i["quality"]["name"] for i in item.get("items") or [item]}
+    for fmt in profile.get("formatItems", []):
+        fmt["score"] = -10000 if fmt["name"] in REJECT_FORMATS else fmt.get("score", 0)
+    profile.update(name=PROFILE_NAME, upgradeAllowed=True, cutoff=cutoff, minFormatScore=0)
     if profile.get("id"):
         api.put(f"/api/v3/qualityprofile/{profile['id']}", profile)
     else:
         api.post("/api/v3/qualityprofile", profile)
+
+    # Size limits are per minute of runtime, so they double as a bitrate cap: anything
+    # above the server's internet speed can't be streamed from Real-Debrid smoothly.
+    cap = float(env["MAX_BITRATE_MBPS"]) * 60 / 8  # Mbit/s -> MB per minute
+    definitions = api.get("/api/v3/qualitydefinition")
+    for definition in definitions:
+        if definition["quality"]["name"] in allowed_qualities:
+            definition["maxSize"] = cap
+            definition["preferredSize"] = min(definition.get("preferredSize") or cap, cap)
+            definition["minSize"] = min(definition.get("minSize") or 0, cap / 2)
+    api.put("/api/v3/qualitydefinition/update", definitions)
 
 
 def setup_prowlarr(env):
@@ -243,9 +287,13 @@ def setup_prowlarr(env):
     upsert_provider(api, "/api/v1/indexerProxy", "FlareSolverr", proxy)
 
     schemas = None
-    existing_defs = {i.get("definitionName") for i in api.get("/api/v1/indexer")}
+    existing = {i.get("definitionName"): i for i in api.get("/api/v1/indexer")}
     for definition in INDEXERS:
-        if definition in existing_defs:
+        if definition in existing:
+            indexer = existing[definition]
+            wanted = [tag["id"]] if definition in FLARESOLVERR_INDEXERS else []
+            if sorted(indexer["tags"]) != wanted:
+                api.put(f"/api/v1/indexer/{indexer['id']}?forceSave=true", {**indexer, "tags": wanted})
             continue
         schemas = schemas or api.get("/api/v1/indexer/schema")
         schema = by(schemas, "definitionName", definition)
@@ -345,15 +393,15 @@ def setup_seerr(env):
     api = Api("http://localhost:5055")
     api.wait("/api/v1/status")
     # Signing in with the Jellyfin admin both initialises Seerr and gives us a session.
-    api.post("/api/v1/auth/jellyfin", {
-        "username": env["ADMIN_USER"], "password": env["ADMIN_PASSWORD"],
-        "hostname": "jellyfin", "port": 8096, "useSsl": False, "urlBase": "",
-        "email": f"{env['ADMIN_USER']}@home-server.local", "serverType": 2,
-    })
+    login = {"username": env["ADMIN_USER"], "password": env["ADMIN_PASSWORD"]}
+    if api.get("/api/v1/settings/public").get("mediaServerType") != 2:  # 2 = Jellyfin
+        login.update(hostname="jellyfin", port=8096, useSsl=False, urlBase="", serverType=2,
+                     email=f"{env['ADMIN_USER']}@home-server.local")
+    api.post("/api/v1/auth/jellyfin", login)
 
-    libraries = api.get("/api/v1/settings/jellyfin/library?sync=true")
-    ids = ",".join(lib["id"] for lib in libraries)
-    api.get(f"/api/v1/settings/jellyfin/library?enable={urllib.parse.quote(ids)}")
+    for library in api.post("/api/v1/settings/jellyfin/library/sync"):
+        if not library.get("enabled"):
+            api.put(f"/api/v1/settings/jellyfin/library/{library['id']}", {"enabled": True})
 
     for app, port in (("radarr", 7878), ("sonarr", 8989)):
         conn = {"hostname": app, "port": port, "apiKey": env[f"{app.upper()}_API_KEY"],

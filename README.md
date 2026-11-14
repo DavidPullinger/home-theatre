@@ -1,7 +1,7 @@
 # home-server
 
-Self-hosted media stack for a clean Debian 13 box: browse, request and stream
-films/series straight from Real-Debrid, with no local downloads.
+Self-hosted media stack for a clean Debian 13 box: browse, request and stream films/series
+straight from Real-Debrid, with no local downloads.
 
 ```
 Seerr ──request──▶ Radarr / Sonarr ──search──▶ Prowlarr (+FlareSolverr)
@@ -27,6 +27,18 @@ Seerr ──request──▶ Radarr / Sonarr ──search──▶ Prowlarr (+Fl
 | Prowlarr | 9696 | Indexers, synced to Radarr/Sonarr |
 | FlareSolverr | 8191 | Cloudflare bypass for some indexers |
 | Decypharr | 8282 | Fake qBittorrent → Real-Debrid, FUSE mount (WebDAV at `/webdav/`) |
+
+Log in everywhere with `ADMIN_USER` / `ADMIN_PASSWORD` from `.env` (Seerr: "Sign in with Jellyfin").
+Remotely, use the server's Tailscale name, e.g. `http://<host>:8096` for Jellyfin and `:5055` for Seerr.
+
+## Choices baked into bootstrap.py
+
+- **Quality**: one "4K (1080p fallback)" profile; no remuxes; AI-upscaled releases rejected.
+- **Bitrate cap**: `MAX_BITRATE_MBPS` (default 25) sets Radarr/Sonarr max sizes. Playback streams
+  from Real-Debrid in real time, so keep it under the server's download speed.
+- **Jellyfin**: chapter/trickplay image extraction off (they'd read every file in full from
+  Real-Debrid); NVENC transcoding when a GPU is visible.
+- **Decypharr**: "hearsay" (P2P gossip of debrid cache state) is off for privacy.
 
 ## Paths
 

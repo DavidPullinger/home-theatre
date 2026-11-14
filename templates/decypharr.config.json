@@ -52,5 +52,9 @@
     "sonarr",
     "radarr"
   ],
-  "default_download_action": "symlink"
+  "default_download_action": "symlink",
+  "hearsay": {
+    "enabled": false,
+    "publish": false
+  }
 }
