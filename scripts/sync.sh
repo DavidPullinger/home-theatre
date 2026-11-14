@@ -11,7 +11,7 @@ ROOT="$(cd "$(dirname "$0")/.." && pwd)"
 # services/*/config, .env and cache/ are owned by the server once it is running:
 # never overwrite them from here.
 rsync -av --delete \
-  --exclude '.git/' --exclude '.DS_Store' \
+  --exclude '.git/' --exclude '.DS_Store' --exclude 'temp_sudo_pw' \
   --exclude '.env' --exclude 'cache/' --exclude 'media/' \
   --filter 'P services/*/config/' --exclude 'services/*/config/' \
   --filter 'P .env' --filter 'P cache/' \

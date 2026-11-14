@@ -27,7 +27,7 @@ services:
       - 8282:8282
     volumes:
       - ./services/decypharr/config:/app
-      - ./cache/decypharr:/cache
+      - ${DATA_DIR}/cache:/cache
       - ${DATA_DIR}:${DATA_DIR}:rshared
     devices:
       - /dev/fuse:/dev/fuse:rwm
@@ -57,7 +57,11 @@ services:
     container_name: prowlarr
     depends_on:
       - flaresolverr
-    environment: *linuxserver-env
+    environment:
+      <<: *linuxserver-env
+      PROWLARR__AUTH__APIKEY: ${PROWLARR_API_KEY}
+      PROWLARR__AUTH__METHOD: Forms
+      PROWLARR__AUTH__REQUIRED: DisabledForLocalAddresses
     ports:
       - 9696:9696
     volumes:
@@ -68,7 +72,11 @@ services:
     image: lscr.io/linuxserver/radarr:latest
     container_name: radarr
     depends_on: *needs-mount
-    environment: *linuxserver-env
+    environment:
+      <<: *linuxserver-env
+      RADARR__AUTH__APIKEY: ${RADARR_API_KEY}
+      RADARR__AUTH__METHOD: Forms
+      RADARR__AUTH__REQUIRED: DisabledForLocalAddresses
     ports:
       - 7878:7878
     volumes:
@@ -80,7 +88,11 @@ services:
     image: lscr.io/linuxserver/sonarr:latest
     container_name: sonarr
     depends_on: *needs-mount
-    environment: *linuxserver-env
+    environment:
+      <<: *linuxserver-env
+      SONARR__AUTH__APIKEY: ${SONARR_API_KEY}
+      SONARR__AUTH__METHOD: Forms
+      SONARR__AUTH__REQUIRED: DisabledForLocalAddresses
     ports:
       - 8989:8989
     volumes:
@@ -109,7 +121,16 @@ services:
     image: lscr.io/linuxserver/jellyfin:latest
     container_name: jellyfin
     depends_on: *needs-mount
-    environment: *linuxserver-env
+    environment:
+      <<: *linuxserver-env
+      NVIDIA_DRIVER_CAPABILITIES: compute,video,utility
+    deploy:
+      resources:
+        reservations:
+          devices:
+            - driver: nvidia
+              count: all
+              capabilities: [gpu]
     ports:
       - 8096:8096
       - 7359:7359/udp # client auto-discovery on the LAN

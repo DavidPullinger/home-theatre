@@ -1,0 +1,403 @@
+#!/usr/bin/env python3
+"""Configure the whole stack from .env. Idempotent: re-run any time.
+
+    python3 scripts/bootstrap.py           # fill .env, write Decypharr config, compose up, wire apps
+
+Steps:
+  1. .env: add keys missing vs .env.example, generate blank *_API_KEY values,
+     pull REAL_DEBRID_API_KEY from an existing Decypharr config.
+  2. Render services/decypharr/config/config.json from templates/ + .env.
+  3. docker compose up -d, wait for every service.
+  4. Radarr/Sonarr: login, root folder, Decypharr download client, 4K→1080p profile.
+  5. Prowlarr: login, FlareSolverr proxy, public indexers, sync to Radarr/Sonarr.
+  6. Jellyfin: startup wizard (admin from .env), libraries, NVENC transcoding.
+  7. Seerr: sign in with the Jellyfin admin, libraries, Radarr/Sonarr.
+"""
+import http.cookiejar
+import json
+import re
+import secrets
+import subprocess
+import sys
+import time
+import urllib.error
+import urllib.parse
+import urllib.request
+from pathlib import Path
+
+ROOT = Path(__file__).resolve().parent.parent
+ENV_FILE = ROOT / ".env"
+DECYPHARR_CONFIG = ROOT / "services/decypharr/config/config.json"
+
+# Public torrent indexers (Prowlarr definition names). Cloudflare-fronted ones get FlareSolverr.
+INDEXERS = ["1337x", "thepiratebay", "yts", "eztv", "nyaasi", "uindex", "limetorrents"]
+FLARESOLVERR_INDEXERS = {"1337x"}
+
+# Quality profile: anything 1080p/2160p except remuxes (too heavy to stream remotely); 2160p preferred.
+PROFILE_NAME = "4K (1080p fallback)"
+PROFILE_ALLOWED = {
+    "radarr": ["WEB 1080p", "Bluray-1080p", "WEB 2160p", "Bluray-2160p"],
+    "sonarr": ["HDTV-1080p", "WEB 1080p", "Bluray-1080p", "HDTV-2160p", "WEB 2160p", "Bluray-2160p"],
+}
+
+JELLYFIN_AUTH = 'MediaBrowser Client="home-server-bootstrap", Device="home-server", DeviceId="home-server-bootstrap", Version="1.0"'
+
+
+def log(msg):
+    print(f"==> {msg}", flush=True)
+
+
+# --- .env -------------------------------------------------------------------
+
+def read_env(path):
+    env = {}
+    for line in path.read_text().splitlines():
+        m = re.match(r"^([A-Z0-9_]+)=(.*)$", line)
+        if m:
+            value = m.group(2)
+            if len(value) >= 2 and value[0] == value[-1] and value[0] in "'\"":
+                value = value[1:-1]
+            env[m.group(1)] = value
+    return env
+
+
+def set_env(key, value):
+    text = ENV_FILE.read_text()
+    if re.search(rf"^{key}=", text, re.M):
+        text = re.sub(rf"^{key}=.*$", lambda _: f"{key}={value}", text, flags=re.M)
+    else:
+        text = text.rstrip("\n") + f"\n{key}={value}\n"
+    ENV_FILE.write_text(text)
+
+
+def prepare_env():
+    if not ENV_FILE.exists():
+        ENV_FILE.write_text((ROOT / ".env.example").read_text())
+    example = read_env(ROOT / ".env.example")
+    env = read_env(ENV_FILE)
+    for key, value in example.items():
+        if key not in env:
+            set_env(key, value)
+    env = read_env(ENV_FILE)
+
+    for key in ("RADARR_API_KEY", "SONARR_API_KEY", "PROWLARR_API_KEY"):
+        if not env.get(key):
+            set_env(key, secrets.token_hex(16))
+    if not env.get("REAL_DEBRID_API_KEY") and DECYPHARR_CONFIG.exists():
+        existing = json.loads(DECYPHARR_CONFIG.read_text())
+        key = next((d.get("api_key") for d in existing.get("debrids", []) if d.get("api_key")), "")
+        if key:
+            set_env("REAL_DEBRID_API_KEY", key)
+
+    env = read_env(ENV_FILE)
+    missing = [k for k in ("ADMIN_USER", "ADMIN_PASSWORD", "REAL_DEBRID_API_KEY") if not env.get(k)]
+    if missing:
+        sys.exit(f"Set {', '.join(missing)} in {ENV_FILE} (scripts/set-admin-password.sh for the password)")
+    return env
+
+
+def render_decypharr_config(env):
+    cfg = json.loads((ROOT / "templates/decypharr.config.json").read_text())
+    data = env["DATA_DIR"]
+    cfg["username"] = env["ADMIN_USER"]
+    cfg["password"] = env["ADMIN_PASSWORD"]
+    for debrid in cfg["debrids"]:
+        debrid["api_key"] = env["REAL_DEBRID_API_KEY"]
+    cfg["mount"]["mount_path"] = f"{data}/decypharr"
+    cfg["mount"]["dfs"].update(uid=int(env["PUID"]), gid=int(env["PGID"]))
+    cfg["download_folder"] = f"{data}/symlinks"
+    cfg["arrs"] = [
+        {"name": "sonarr", "host": "http://sonarr:8989", "token": env["SONARR_API_KEY"]},
+        {"name": "radarr", "host": "http://radarr:7878", "token": env["RADARR_API_KEY"]},
+    ]
+    DECYPHARR_CONFIG.parent.mkdir(parents=True, exist_ok=True)
+    DECYPHARR_CONFIG.write_text(json.dumps(cfg, indent=2) + "\n")
+    DECYPHARR_CONFIG.chmod(0o600)
+
+
+# --- HTTP -------------------------------------------------------------------
+
+class Api:
+    def __init__(self, base, headers=None):
+        self.base = base
+        self.headers = {"Content-Type": "application/json", **(headers or {})}
+        self.opener = urllib.request.build_opener(
+            urllib.request.HTTPCookieProcessor(http.cookiejar.CookieJar()))
+
+    def call(self, method, path, body=None, ok=(200, 201, 202, 204)):
+        data = None if body is None else json.dumps(body).encode()
+        req = urllib.request.Request(self.base + path, data=data, method=method, headers=self.headers)
+        try:
+            with self.opener.open(req, timeout=60) as resp:
+                raw = resp.read()
+                return json.loads(raw) if raw.strip() else None
+        except urllib.error.HTTPError as e:
+            if e.code in ok:
+                return None
+            detail = e.read().decode(errors="replace")[:800]
+            raise SystemExit(f"{method} {self.base}{path} -> {e.code}: {detail}")
+
+    get = lambda self, p: self.call("GET", p)
+    post = lambda self, p, b=None: self.call("POST", p, b if b is not None else {})
+    put = lambda self, p, b: self.call("PUT", p, b)
+
+    def wait(self, path, timeout=300):
+        deadline = time.time() + timeout
+        while time.time() < deadline:
+            try:
+                req = urllib.request.Request(self.base + path, headers=self.headers)
+                with self.opener.open(req, timeout=5):
+                    return
+            except urllib.error.HTTPError as e:
+                if e.code < 500:
+                    return
+            except (urllib.error.URLError, ConnectionError, TimeoutError):
+                pass
+            time.sleep(3)
+        raise SystemExit(f"timed out waiting for {self.base}{path}")
+
+
+def by(items, key, value):
+    return next((i for i in items if i.get(key) == value), None)
+
+
+def set_fields(provider, values):
+    for field in provider["fields"]:
+        if field["name"] in values:
+            field["value"] = values[field["name"]]
+    return provider
+
+
+def upsert_provider(api, path, name, build):
+    """Create or update a Servarr provider (download client, indexer, application...)."""
+    existing = by(api.get(path), "name", name)
+    body = build(existing)
+    body["name"] = name
+    if existing:
+        api.put(f"{path}/{existing['id']}?forceSave=true", {**body, "id": existing["id"]})
+    else:
+        api.post(f"{path}?forceSave=true", body)
+
+
+# --- Servarr (Radarr/Sonarr/Prowlarr) ---------------------------------------
+
+def servarr_login(api, v, env):
+    host = api.get(f"/api/{v}/config/host")
+    host.update(
+        authenticationMethod="forms",
+        authenticationRequired="disabledForLocalAddresses",
+        username=env["ADMIN_USER"],
+        password=env["ADMIN_PASSWORD"],
+        passwordConfirmation=env["ADMIN_PASSWORD"],
+    )
+    api.put(f"/api/{v}/config/host/{host['id']}", host)
+
+
+def setup_arr(app, port, env):
+    log(app)
+    key = env[f"{app.upper()}_API_KEY"]
+    api = Api(f"http://localhost:{port}", {"X-Api-Key": key})
+    api.wait("/api/v3/system/status")
+    servarr_login(api, "v3", env)
+
+    root = f"{env['DATA_DIR']}/media/{'movies' if app == 'radarr' else 'tv'}"
+    if not by(api.get("/api/v3/rootfolder"), "path", root):
+        api.post("/api/v3/rootfolder", {"path": root})
+
+    category_field = "movieCategory" if app == "radarr" else "tvCategory"
+
+    def client(existing):
+        base = existing or by(api.get("/api/v3/downloadclient/schema"), "implementation", "QBittorrent")
+        base.update(enable=True, priority=1, removeCompletedDownloads=True, removeFailedDownloads=True)
+        return set_fields(base, {
+            "host": "decypharr", "port": 8282, "useSsl": False, "urlBase": "",
+            "username": f"http://{app}:{port}", "password": key, category_field: app,
+        })
+
+    upsert_provider(api, "/api/v3/downloadclient", "Decypharr", client)
+
+    profiles = api.get("/api/v3/qualityprofile")
+    profile = by(profiles, "name", PROFILE_NAME) or api.get("/api/v3/qualityprofile/schema")
+    allowed = PROFILE_ALLOWED[app]
+    cutoff = None
+    for item in profile["items"]:
+        name = item.get("name") or item["quality"]["name"]
+        item["allowed"] = name in allowed
+        for sub in item.get("items", []):
+            sub["allowed"] = item["allowed"]
+        if item["allowed"]:
+            cutoff = item.get("id") or item["quality"]["id"]  # items are ordered low → high
+    profile.update(name=PROFILE_NAME, upgradeAllowed=True, cutoff=cutoff)
+    if profile.get("id"):
+        api.put(f"/api/v3/qualityprofile/{profile['id']}", profile)
+    else:
+        api.post("/api/v3/qualityprofile", profile)
+
+
+def setup_prowlarr(env):
+    log("prowlarr")
+    api = Api("http://localhost:9696", {"X-Api-Key": env["PROWLARR_API_KEY"]})
+    api.wait("/api/v1/system/status")
+    servarr_login(api, "v1", env)
+
+    tag = by(api.get("/api/v1/tag"), "label", "flaresolverr") or api.post("/api/v1/tag", {"label": "flaresolverr"})
+
+    def proxy(existing):
+        base = existing or by(api.get("/api/v1/indexerProxy/schema"), "implementation", "FlareSolverr")
+        base["tags"] = [tag["id"]]
+        return set_fields(base, {"host": "http://flaresolverr:8191/", "requestTimeout": 60})
+
+    upsert_provider(api, "/api/v1/indexerProxy", "FlareSolverr", proxy)
+
+    schemas = None
+    existing_defs = {i.get("definitionName") for i in api.get("/api/v1/indexer")}
+    for definition in INDEXERS:
+        if definition in existing_defs:
+            continue
+        schemas = schemas or api.get("/api/v1/indexer/schema")
+        schema = by(schemas, "definitionName", definition)
+        if not schema:
+            print(f"   (no Prowlarr definition named {definition}, skipping)")
+            continue
+        schema.update(enable=True, appProfileId=1, priority=25,
+                      tags=[tag["id"]] if definition in FLARESOLVERR_INDEXERS else [])
+        api.post("/api/v1/indexer?forceSave=true", schema)
+
+    for app, port in (("Radarr", 7878), ("Sonarr", 8989)):
+        def application(existing, app=app, port=port):
+            base = existing or by(api.get("/api/v1/applications/schema"), "implementation", app)
+            base["syncLevel"] = "fullSync"
+            return set_fields(base, {
+                "prowlarrUrl": "http://prowlarr:9696",
+                "baseUrl": f"http://{app.lower()}:{port}",
+                "apiKey": env[f"{app.upper()}_API_KEY"],
+            })
+
+        upsert_provider(api, "/api/v1/applications", app, application)
+    api.post("/api/v1/command", {"name": "ApplicationIndexerSync"})
+
+
+# --- Jellyfin ---------------------------------------------------------------
+
+def gpu_available():
+    return subprocess.run(["docker", "exec", "jellyfin", "nvidia-smi", "-L"],
+                          capture_output=True).returncode == 0
+
+
+def setup_jellyfin(env):
+    log("jellyfin")
+    api = Api("http://localhost:8096", {"Authorization": JELLYFIN_AUTH})
+    api.wait("/System/Info/Public")
+    while True:  # 503 while the server is still starting up
+        try:
+            info = api.get("/System/Info/Public")
+            break
+        except SystemExit:
+            time.sleep(3)
+
+    if not info.get("StartupWizardCompleted"):
+        api.post("/Startup/Configuration", {
+            "UICulture": "en-US", "MetadataCountryCode": "ZA", "PreferredMetadataLanguage": "en"})
+        api.get("/Startup/User")
+        api.post("/Startup/User", {"Name": env["ADMIN_USER"], "Password": env["ADMIN_PASSWORD"]})
+        api.post("/Startup/RemoteAccess", {"EnableRemoteAccess": True, "EnableAutomaticPortMapping": False})
+        api.post("/Startup/Complete")
+
+    auth = api.post("/Users/AuthenticateByName", {"Username": env["ADMIN_USER"], "Pw": env["ADMIN_PASSWORD"]})
+    api.headers["Authorization"] = f'{JELLYFIN_AUTH}, Token="{auth["AccessToken"]}"'
+
+    # Anything that reads whole files (chapter thumbnails, trickplay) would stream
+    # every title from Real-Debrid, so keep it off.
+    library_options = {
+        "EnableRealtimeMonitor": True,
+        "EnableChapterImageExtraction": False,
+        "ExtractChapterImagesDuringLibraryScan": False,
+        "EnableTrickplayImageExtraction": False,
+        "ExtractTrickplayImagesDuringLibraryScan": False,
+        "SaveLocalMetadata": False,
+    }
+    folders = {f["Name"]: f for f in api.get("/Library/VirtualFolders")}
+    for name, kind, sub in (("Movies", "movies", "movies"), ("Shows", "tvshows", "tv")):
+        path = f"{env['DATA_DIR']}/media/{sub}"
+        if name in folders:
+            options = {**folders[name]["LibraryOptions"], **library_options}
+            api.post("/Library/VirtualFolders/LibraryOptions", {"Id": folders[name]["ItemId"], "LibraryOptions": options})
+        else:
+            query = urllib.parse.urlencode({"name": name, "collectionType": kind, "refreshLibrary": "true"})
+            api.post(f"/Library/VirtualFolders?{query}",
+                     {"LibraryOptions": {**library_options, "PathInfos": [{"Path": path}]}})
+
+    if gpu_available():
+        enc = api.get("/System/Configuration/encoding")
+        enc.update(
+            HardwareAccelerationType="nvenc",
+            EnableHardwareEncoding=True,
+            # GTX 10xx (Pascal): no AV1 decode
+            HardwareDecodingCodecs=["h264", "hevc", "mpeg2video", "vc1", "vp8", "vp9"],
+            EnableDecodingColorDepth10Hevc=True,
+            EnableDecodingColorDepth10Vp9=True,
+            EnableTonemapping=True,
+            AllowHevcEncoding=False,
+        )
+        api.post("/System/Configuration/encoding", enc)
+    else:
+        print("   (no GPU visible in the jellyfin container; leaving software transcoding)")
+
+
+# --- Seerr ------------------------------------------------------------------
+
+def setup_seerr(env):
+    log("seerr")
+    api = Api("http://localhost:5055")
+    api.wait("/api/v1/status")
+    # Signing in with the Jellyfin admin both initialises Seerr and gives us a session.
+    api.post("/api/v1/auth/jellyfin", {
+        "username": env["ADMIN_USER"], "password": env["ADMIN_PASSWORD"],
+        "hostname": "jellyfin", "port": 8096, "useSsl": False, "urlBase": "",
+        "email": f"{env['ADMIN_USER']}@home-server.local", "serverType": 2,
+    })
+
+    libraries = api.get("/api/v1/settings/jellyfin/library?sync=true")
+    ids = ",".join(lib["id"] for lib in libraries)
+    api.get(f"/api/v1/settings/jellyfin/library?enable={urllib.parse.quote(ids)}")
+
+    for app, port in (("radarr", 7878), ("sonarr", 8989)):
+        conn = {"hostname": app, "port": port, "apiKey": env[f"{app.upper()}_API_KEY"],
+                "useSsl": False, "baseUrl": ""}
+        test = api.post(f"/api/v1/settings/{app}/test", conn)
+        profile = by(test["profiles"], "name", PROFILE_NAME)
+        root = test["rootFolders"][0]["path"]
+        body = {**conn, "name": app.capitalize(), "activeProfileId": profile["id"],
+                "activeProfileName": profile["name"], "activeDirectory": root,
+                "is4k": False, "isDefault": True, "syncEnabled": True, "preventSearch": False,
+                "externalUrl": "", "tags": []}
+        if app == "radarr":
+            body["minimumAvailability"] = "released"
+        else:
+            body.update(activeAnimeProfileId=profile["id"], activeAnimeProfileName=profile["name"],
+                        activeAnimeDirectory=root, seriesType="standard", animeSeriesType="anime",
+                        enableSeasonFolders=True)
+        existing = api.get(f"/api/v1/settings/{app}")
+        if existing:
+            api.put(f"/api/v1/settings/{app}/{existing[0]['id']}", body)
+        else:
+            api.post(f"/api/v1/settings/{app}", body)
+
+    api.post("/api/v1/settings/initialize")
+
+
+def main():
+    env = prepare_env()
+    render_decypharr_config(env)
+    log("docker compose up -d")
+    subprocess.run(["docker", "compose", "up", "-d", "--remove-orphans"], cwd=ROOT, check=True)
+    setup_arr("radarr", 7878, env)
+    setup_arr("sonarr", 8989, env)
+    setup_prowlarr(env)
+    setup_jellyfin(env)
+    setup_seerr(env)
+    log("done")
+
+
+if __name__ == "__main__":
+    main()

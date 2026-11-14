@@ -24,7 +24,7 @@
     "dfs": {
       "cache_dir": "/cache",
       "chunk_size": "10MB",
-      "disk_cache_size": "20GB",
+      "disk_cache_size": "100GB",
       "cache_expiry": "24h",
       "cache_cleanup_interval": "1h",
       "daemon_timeout": "30m",

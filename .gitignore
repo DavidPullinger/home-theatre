@@ -9,3 +9,7 @@ cache/
 media/
 
 .DS_Store
+
+# Never commit or sync credentials dropped in the repo
+temp_sudo_pw
+__pycache__/
