@@ -30,6 +30,7 @@ on the LAN (`<server>.local`) and over Tailscale (`<server>` or its `.ts.net` na
 | `/prowlarr` | Prowlarr | Indexers, synced to Radarr/Sonarr |
 | `/decypharr` | Decypharr | Fake qBittorrent → Real-Debrid, FUSE mount (WebDAV at `/decypharr/webdav/`) |
 | (internal) | FlareSolverr | Cloudflare bypass for some indexers |
+| (internal) | queue-cleaner | Replaces downloads Real-Debrid dropped (`scripts/queue_cleaner.py`) |
 
 Log in everywhere with `ADMIN_USER` / `ADMIN_PASSWORD` from `.env` (Seerr: "Sign in with Jellyfin").
 Seerr's "Open in Radarr/Sonarr" and "Play on Jellyfin" links are relative, so they work under
@@ -45,6 +46,11 @@ local; with the list set, the arrs refuse any host name that isn't on it.
 - **Minimum seeders**: `MIN_SEEDERS` (default 5), via Prowlarr's app profile. Indexer counts can
   be stale or made up; if a grab sits at 0% in Radarr/Sonarr's queue, remove it there with
   "Blocklist release" and it searches again.
+- **Dropped torrents**: Real-Debrid deletes uncached torrents it can't fetch (no reachable seeders),
+  which Radarr/Sonarr show as "qBittorrent is reporting an error" and never retry. The
+  `queue-cleaner` container checks both queues every 5 minutes; if an item still shows that error
+  after 10, it removes it with "Blocklist Release" so the arr searches for another release.
+  See what it did with `docker logs queue-cleaner`.
 - **Bitrate cap**: `MAX_BITRATE_MBPS` (default 25) sets Radarr/Sonarr max sizes. Playback streams
   from Real-Debrid in real time, so keep it under the server's download speed.
 - **Jellyfin**: chapter/trickplay image extraction off (they'd read every file in full from

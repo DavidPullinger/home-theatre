@@ -1,0 +1,100 @@
+#!/usr/bin/env python3
+"""Replace downloads that Real-Debrid has dropped.
+
+When Real-Debrid deletes a torrent it couldn't fetch (an uncached torrent with no
+reachable seeders), Decypharr reports it to Radarr/Sonarr as a qBittorrent "error".
+The arrs only show a warning for that and wait forever, and Decypharr's own
+queue cleanup skips it (it reads status messages, while the arrs put this one in
+errorMessage).
+
+Every INTERVAL seconds this checks both queues. An item still showing the error
+after GRACE seconds is removed with "blocklist", which makes the arr search for a
+different release, the same as Activity -> Queue -> Remove -> Blocklist Release.
+
+Runs as the queue-cleaner container (docker-compose.yml); output: docker logs queue-cleaner
+"""
+import json
+import os
+import time
+import urllib.error
+import urllib.request
+
+APPS = {
+    "sonarr": ("http://sonarr:8989/sonarr", os.environ.get("SONARR_API_KEY", "")),
+    "radarr": ("http://radarr:7878/radarr", os.environ.get("RADARR_API_KEY", "")),
+}
+MATCH = "qbittorrent is reporting an error"
+INTERVAL = int(os.environ.get("INTERVAL", "300"))
+GRACE = int(os.environ.get("GRACE", "600"))  # ride out brief Real-Debrid API hiccups
+
+
+def log(msg):
+    print(time.strftime("%Y-%m-%d %H:%M:%S"), msg, flush=True)
+
+
+def call(base, key, method, path):
+    req = urllib.request.Request(f"{base}/api/v3{path}", method=method, headers={"X-Api-Key": key})
+    with urllib.request.urlopen(req, timeout=30) as resp:
+        body = resp.read()
+    return json.loads(body) if body else None
+
+
+def queue(base, key):
+    page = call(base, key, "GET", "/queue?page=1&pageSize=1000&includeEpisode=false&includeMovie=false")
+    return page.get("records", [])
+
+
+def errored(item):
+    texts = [item.get("errorMessage") or ""]
+    for status in item.get("statusMessages") or []:
+        texts.append(status.get("title") or "")
+        texts.extend(status.get("messages") or [])
+    return any(MATCH in t.lower() for t in texts)
+
+
+def sweep(first_seen, now):
+    """One pass over every arr; returns the download IDs still being watched."""
+    watching = set()
+    for app, (base, key) in APPS.items():
+        if not key:
+            continue
+        try:
+            items = queue(base, key)
+        except (urllib.error.URLError, TimeoutError, ValueError) as exc:
+            log(f"{app}: queue unavailable ({exc})")
+            continue
+        handled = set()
+        for item in items:
+            download_id = item.get("downloadId") or f"queue-{item['id']}"
+            if not errored(item) or download_id in handled:
+                continue
+            handled.add(download_id)
+            seen = first_seen.setdefault(download_id, now)
+            watching.add(download_id)
+            title = item.get("title", "?")
+            if now - seen < GRACE:
+                if seen == now:
+                    log(f"{app}: '{title}' reports a download error; replacing it in {GRACE // 60} min if it stays")
+                continue
+            try:
+                # One record per episode can share a download (season packs): removing one removes it.
+                call(base, key, "DELETE", f"/queue/{item['id']}?removeFromClient=true&blocklist=true&skipRedownload=false")
+                log(f"{app}: blocklisted '{title}' and searching for another release")
+            except (urllib.error.URLError, TimeoutError) as exc:
+                log(f"{app}: could not remove '{title}' ({exc})")
+                continue
+            watching.discard(download_id)
+    return watching
+
+
+def main():
+    log(f"watching {', '.join(a for a, (_, k) in APPS.items() if k)} every {INTERVAL}s (grace {GRACE}s)")
+    first_seen = {}
+    while True:
+        watching = sweep(first_seen, time.time())
+        first_seen = {k: v for k, v in first_seen.items() if k in watching}
+        time.sleep(INTERVAL)
+
+
+if __name__ == "__main__":
+    main()
