@@ -138,9 +138,12 @@ def render_decypharr_config(env):
         {"name": "sonarr", "host": internal_url("sonarr"), "token": env["SONARR_API_KEY"]},
         {"name": "radarr", "host": internal_url("radarr"), "token": env["RADARR_API_KEY"]},
     ]
+    text = json.dumps(cfg, indent=2) + "\n"
+    changed = not DECYPHARR_CONFIG.exists() or DECYPHARR_CONFIG.read_text() != text
     DECYPHARR_CONFIG.parent.mkdir(parents=True, exist_ok=True)
-    DECYPHARR_CONFIG.write_text(json.dumps(cfg, indent=2) + "\n")
+    DECYPHARR_CONFIG.write_text(text)
     DECYPHARR_CONFIG.chmod(0o600)
+    return changed
 
 
 # --- HTTP -------------------------------------------------------------------
@@ -560,9 +563,14 @@ def setup_seerr(env):
 
 def main():
     env = prepare_env()
-    render_decypharr_config(env)
+    decypharr_changed = render_decypharr_config(env)
     log("docker compose up -d")
     subprocess.run(["docker", "compose", "up", "-d", "--remove-orphans"], cwd=ROOT, check=True)
+    if decypharr_changed:
+        # It reads config.json only at start. Not restarted from here: stopping it while its
+        # FUSE mount is being read can leave the mount hung (see README, "Decypharr hung").
+        print("   decypharr's config changed; it applies on the next restart. When nothing is\n"
+              "   playing: docker restart decypharr")
     setup_decypharr(env)
     setup_arr("radarr", env)
     setup_arr("sonarr", env)

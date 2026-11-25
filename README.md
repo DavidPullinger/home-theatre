@@ -83,7 +83,9 @@ Jellyfin's own UI stays at `/jellyfin` for admin. To go back to upstream Seerr, 
   from Real-Debrid in real time, so keep it under the server's download speed.
 - **Jellyfin**: chapter/trickplay image extraction off (they'd read every file in full from
   Real-Debrid); NVENC transcoding when a GPU is visible.
-- **Decypharr**: "hearsay" (P2P gossip of debrid cache state) is off for privacy.
+- **Decypharr**: "hearsay" (P2P gossip of debrid cache state) is off for privacy. No torrent
+  `limit`: with one set, the mount shows only that many of the newest Real-Debrid torrents, and
+  older library files vanish (broken symlinks) as new ones arrive.
 
 ## Paths
 
@@ -129,3 +131,16 @@ docker restart caddy        # on the server, after editing Caddyfile
 Runtime state (`services/*/config`, `.env`) lives only on the server and is never
 overwritten by `sync.sh`. `bootstrap.py` regenerates Decypharr's `config.json` from
 `templates/decypharr.config.json` + `.env` on every run.
+
+## Decypharr hung
+
+If the library stops playing and `docker ps` shows decypharr unhealthy (or it won't start:
+"could not delete stale containerd task object"), its FUSE mount is stuck, typically after
+stopping it while something was reading from it. Release the mount and its connection, then start it:
+
+```bash
+sudo umount -l /mnt/home-server/decypharr        # your DATA_DIR/decypharr
+ls /sys/fs/fuse/connections/                     # the stuck connection's number, e.g. 63
+echo 1 | sudo tee /sys/fs/fuse/connections/63/abort
+docker compose up -d decypharr
+```
