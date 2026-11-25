@@ -75,6 +75,10 @@ Jellyfin's own UI stays at `/jellyfin` for admin. To go back to upstream Seerr, 
   `queue-cleaner` container checks both queues every 5 minutes; if an item still shows that error
   after 10, it removes it with "Blocklist Release" so the arr searches for another release.
   See what it did with `docker logs queue-cleaner`.
+- **Refused torrents**: Real-Debrid refuses some torrents outright (taken down; Decypharr answers
+  451). Radarr/Sonarr try the other releases they found, but after that they only look at newly
+  posted ones, so an episode can stay missing. The `queue-cleaner` also runs "Search all missing"
+  in both once a day (`MISSING_SEARCH_HOURS`, default 24; 0 turns it off).
 - **Bitrate cap**: `MAX_BITRATE_MBPS` (default 25) sets Radarr/Sonarr max sizes. Playback streams
   from Real-Debrid in real time, so keep it under the server's download speed.
 - **Jellyfin**: chapter/trickplay image extraction off (they'd read every file in full from

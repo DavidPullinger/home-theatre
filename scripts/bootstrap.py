@@ -33,7 +33,9 @@ ENV_FILE = ROOT / ".env"
 DECYPHARR_CONFIG = ROOT / "services/decypharr/config/config.json"
 
 # Public torrent indexers (Prowlarr definition names). Cloudflare-fronted ones get FlareSolverr.
-INDEXERS = ["1337x", "thepiratebay", "yts", "eztv", "nyaasi", "uindex", "limetorrents"]
+INDEXERS = ["1337x", "thepiratebay", "yts", "eztv", "nyaasi", "uindex"]
+# Removed if present: LimeTorrents kept timing out, adding about a minute to every search.
+RETIRED_INDEXERS = {"limetorrents"}
 FLARESOLVERR_INDEXERS = {"1337x", "eztv", "uindex"}
 
 # Quality profile: anything 1080p/2160p except remuxes (too heavy to stream remotely); 2160p preferred.
@@ -166,6 +168,7 @@ class Api:
     get = lambda self, p: self.call("GET", p)
     post = lambda self, p, b=None: self.call("POST", p, b if b is not None else {})
     put = lambda self, p, b: self.call("PUT", p, b)
+    delete = lambda self, p: self.call("DELETE", p)
 
     def wait(self, path, timeout=300):
         deadline = time.time() + timeout
@@ -353,6 +356,8 @@ def setup_prowlarr(env):
 
     schemas = None
     existing = {i.get("definitionName"): i for i in api.get("/api/v1/indexer")}
+    for definition in RETIRED_INDEXERS & existing.keys():
+        api.delete(f"/api/v1/indexer/{existing.pop(definition)['id']}")
     for definition in INDEXERS:
         if definition in existing:
             indexer = existing[definition]

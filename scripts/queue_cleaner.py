@@ -11,6 +11,11 @@ Every INTERVAL seconds this checks both queues. An item still showing the error
 after GRACE seconds is removed with "blocklist", which makes the arr search for a
 different release, the same as Activity -> Queue -> Remove -> Blocklist Release.
 
+Every MISSING_SEARCH_HOURS it also runs "Search all missing" in both (Wanted -> Missing).
+The arrs search once when something is added, then only look at newly posted releases,
+so an episode whose releases were all refused (Real-Debrid blocks some torrents: 451)
+would otherwise stay missing for good.
+
 Runs as the queue-cleaner container (docker-compose.yml); output: docker logs queue-cleaner
 """
 import json
@@ -26,14 +31,19 @@ APPS = {
 MATCH = "qbittorrent is reporting an error"
 INTERVAL = int(os.environ.get("INTERVAL", "300"))
 GRACE = int(os.environ.get("GRACE", "600"))  # ride out brief Real-Debrid API hiccups
+MISSING_SEARCH_HOURS = float(os.environ.get("MISSING_SEARCH_HOURS", "24"))
+MISSING_COMMANDS = {"sonarr": {"name": "MissingEpisodeSearch", "monitored": True},
+                    "radarr": {"name": "MissingMoviesSearch"}}
 
 
 def log(msg):
     print(time.strftime("%Y-%m-%d %H:%M:%S"), msg, flush=True)
 
 
-def call(base, key, method, path):
-    req = urllib.request.Request(f"{base}/api/v3{path}", method=method, headers={"X-Api-Key": key})
+def call(base, key, method, path, body=None):
+    data = json.dumps(body).encode() if body is not None else None
+    req = urllib.request.Request(f"{base}/api/v3{path}", data=data, method=method,
+                                 headers={"X-Api-Key": key, "Content-Type": "application/json"})
     with urllib.request.urlopen(req, timeout=30) as resp:
         body = resp.read()
     return json.loads(body) if body else None
@@ -87,12 +97,30 @@ def sweep(first_seen, now):
     return watching
 
 
+def search_missing():
+    for app, (base, key) in APPS.items():
+        if not key:
+            continue
+        try:
+            call(base, key, "POST", "/command", MISSING_COMMANDS[app])
+            log(f"{app}: searching for everything still missing")
+        except (urllib.error.URLError, TimeoutError) as exc:
+            log(f"{app}: could not start the missing search ({exc})")
+
+
 def main():
-    log(f"watching {', '.join(a for a, (_, k) in APPS.items() if k)} every {INTERVAL}s (grace {GRACE}s)")
+    log(f"watching {', '.join(a for a, (_, k) in APPS.items() if k)} every {INTERVAL}s (grace {GRACE}s)"
+        + (f", missing search every {MISSING_SEARCH_HOURS:g} h" if MISSING_SEARCH_HOURS else ""))
     first_seen = {}
+    # First missing search an hour after start (not on every restart), then every MISSING_SEARCH_HOURS.
+    next_missing = time.time() + 3600
     while True:
-        watching = sweep(first_seen, time.time())
+        now = time.time()
+        watching = sweep(first_seen, now)
         first_seen = {k: v for k, v in first_seen.items() if k in watching}
+        if MISSING_SEARCH_HOURS and now >= next_missing:
+            search_missing()
+            next_missing = now + MISSING_SEARCH_HOURS * 3600
         time.sleep(INTERVAL)
 
 

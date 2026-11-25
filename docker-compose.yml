@@ -137,6 +137,7 @@ services:
       TZ: ${TZ}
       RADARR_API_KEY: ${RADARR_API_KEY}
       SONARR_API_KEY: ${SONARR_API_KEY}
+      MISSING_SEARCH_HOURS: ${MISSING_SEARCH_HOURS:-24}
     volumes:
       - ./scripts/queue_cleaner.py:/queue_cleaner.py:ro
     command: ["python3", "-I", "/queue_cleaner.py"]
