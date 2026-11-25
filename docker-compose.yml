@@ -95,8 +95,10 @@ services:
       - *media-volume
     restart: unless-stopped
 
+  # Seerr with playback built in (Continue Watching, in-app player): github.com/DavidPullinger/seerr,
+  # branch home-theatre. Set SEERR_IMAGE=ghcr.io/seerr-team/seerr:latest for upstream Seerr.
   seerr:
-    image: ghcr.io/seerr-team/seerr:latest
+    image: ${SEERR_IMAGE:-ghcr.io/davidpullinger/seerr:home-theatre}
     init: true
     user: ${PUID}:${PGID}
     container_name: seerr
@@ -140,21 +142,6 @@ services:
     command: ["python3", "-I", "/queue_cleaner.py"]
     restart: unless-stopped
 
-  # Seerr's player (/play): the page Seerr's Play button opens, and a token handout that
-  # signs the Seerr user's Jellyfin account in. Code in ./player, no build step.
-  player:
-    image: python:3.13-alpine
-    container_name: player
-    depends_on:
-      - seerr
-      - jellyfin
-    command: ["python3", "-u", "-I", "/app/server.py"]
-    environment:
-      JELLYFIN_API_KEY: ${JELLYFIN_API_KEY:-}
-    volumes:
-      - ./player:/app:ro
-    restart: unless-stopped
-
   caddy:
     image: caddy:2
     container_name: caddy
@@ -165,7 +152,6 @@ services:
       - sonarr
       - prowlarr
       - decypharr
-      - player
     ports:
       - 80:80
     volumes:

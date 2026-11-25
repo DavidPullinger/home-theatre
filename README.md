@@ -24,8 +24,7 @@ on the LAN (`<server>.local`) and over Tailscale (`<server>` or its `.ts.net` na
 
 | Path | Service | Purpose |
 |---|---|---|
-| `/` | Seerr | Discover & request |
-| `/play` | Seerr's player | Where Seerr's "Play" button goes: films play, series list their episodes |
+| `/` | Seerr | Discover, request and watch (a fork with a built-in player) |
 | `/jellyfin` | Jellyfin | Library + playback (also on port 8096 for TV/phone apps) |
 | `/radarr`, `/sonarr` | Radarr / Sonarr | Movies / series automation |
 | `/prowlarr` | Prowlarr | Indexers, synced to Radarr/Sonarr |
@@ -43,26 +42,27 @@ local; with the list set, the arrs refuse any host name that isn't on it.
 
 ## Watching
 
-Browse and request in Seerr as usual. On anything in the library, Seerr's **Play on Jellyfin**
-button opens Seerr's player (`/play`, code in [`player/`](player/)) instead of Jellyfin's web UI:
+Seerr here is a fork with playback built in ([DavidPullinger/seerr](https://github.com/DavidPullinger/seerr),
+branch `home-theatre`, image `ghcr.io/davidpullinger/seerr:home-theatre`; see its `HOME-THEATRE.md`):
 
-- **Films** start playing straight away, from where you left off.
-- **Series** open a Seerr-style page with seasons and episodes (watched ticks, progress bars,
-  "Resume S1 E3"). The next episode starts on its own after a 10-second countdown.
-- Controls: audio and subtitle tracks, full screen, keyboard (space, ←/→ 10 s, ↑/↓ volume, F, M,
-  C for subtitles, N for the next episode).
+- **Continue Watching** at the top of Discover: films and episodes in progress, then the next
+  episode of series you're watching. Click one to play.
+- **Play / Resume** on film and series pages ("Resume S1 E3"), **Play** on title cards (hover),
+  and Play with a progress bar and Watched tick on every episode in the season list.
+- The player opens full screen over Seerr: audio and subtitle tracks, full screen, next episode
+  with a 10-second countdown, keyboard (space, ←/→ 10 s, ↑/↓ volume, F, M, C subtitles, N next).
 
-There's no second login. The player's server checks your Seerr session and signs your linked
-Jellyfin account in through Quick Connect, approved with `JELLYFIN_API_KEY` (bootstrap creates it).
-The browser only ever gets its own user's token. Progress and watched state are saved in
-Jellyfin, so Jellyfin's TV/phone apps pick up where you stopped.
+There's no second login. Seerr signs your linked Jellyfin account in through Quick Connect
+(bootstrap turns it on), approved with Seerr's own Jellyfin API key, which stays on the server.
+Progress and watched state are saved in Jellyfin, so Jellyfin's TV/phone apps pick up where you stopped.
 
 Video comes from Jellyfin as-is where the browser can decode it: mkv files are repackaged to
 HLS with the video copied, and only the audio converted if needed (e.g. E-AC-3 → AAC on Chrome).
 Embedded subtitles are the exception: the first time you turn one on, Jellyfin reads the whole
 file from Real-Debrid to extract them (a couple of minutes for an episode), then caches them.
 
-Jellyfin's own UI stays at `/jellyfin` for admin.
+Jellyfin's own UI stays at `/jellyfin` for admin. To go back to upstream Seerr, set
+`SEERR_IMAGE=ghcr.io/seerr-team/seerr:latest` in `.env` and run `docker compose up -d seerr`.
 
 ## Choices baked into bootstrap.py
 
