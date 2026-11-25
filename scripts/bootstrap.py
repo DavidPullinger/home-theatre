@@ -59,6 +59,9 @@ def internal_url(app):
 # Host names the containers use to reach the arrs; always allowed when TRUSTED_HOSTNAMES is set.
 INTERNAL_HOSTS = ["localhost", "127.0.0.1", "radarr", "sonarr", "prowlarr"]
 
+# Seerr DiscoverSliderType.RECENT_REQUESTS
+SEERR_RECENT_REQUESTS = 2
+
 JELLYFIN_AUTH = 'MediaBrowser Client="home-server-bootstrap", Device="home-server", DeviceId="home-server-bootstrap", Version="1.0"'
 
 
@@ -541,6 +544,13 @@ def setup_seerr(env):
             api.post(f"/api/v1/settings/{app}", body)
 
     api.post("/api/v1/settings/initialize")
+
+    # Discover: no "Recent Requests" row (requests happen in the background when you press Play).
+    sliders = api.get("/api/v1/settings/discover")
+    recent = by(sliders, "type", SEERR_RECENT_REQUESTS)
+    if recent and recent.get("enabled"):
+        recent["enabled"] = False
+        api.post("/api/v1/settings/discover", sliders)  # posted in order, so order is kept
 
 
 def main():
