@@ -12,12 +12,15 @@ Steps:
      capped at MAX_BITRATE_MBPS, AI upscales rejected.
   5. Prowlarr: login, FlareSolverr proxy, public indexers, minimum seeders, sync to Radarr/Sonarr.
   6. Jellyfin: startup wizard (admin from .env), /jellyfin base URL, libraries, NVENC transcoding.
-  7. Seerr: sign in with the Jellyfin admin, libraries, Radarr/Sonarr, relative links via Caddy.
+  7. Seerr: sign in with the Jellyfin admin, libraries, Radarr/Sonarr, relative links via Caddy,
+     Play button pointed at Seerr's player (/play).
+  8. Seerr's player: a Jellyfin API key in .env for its token handout, Quick Connect on.
 """
 import http.cookiejar
 import json
 import re
 import secrets
+import socket
 import subprocess
 import sys
 import time
@@ -56,6 +59,10 @@ def internal_url(app):
 
 # Host names the containers use to reach the arrs; always allowed when TRUSTED_HOSTNAMES is set.
 INTERNAL_HOSTS = ["localhost", "127.0.0.1", "radarr", "sonarr", "prowlarr"]
+
+# Seerr's player (./player): Seerr's Play links go to PLAYER_BASE instead of Jellyfin's web UI.
+PLAYER_BASE = "/play"
+PLAYER_KEY_NAME = "Seerr player"
 
 JELLYFIN_AUTH = 'MediaBrowser Client="home-server-bootstrap", Device="home-server", DeviceId="home-server-bootstrap", Version="1.0"'
 
@@ -406,6 +413,17 @@ def jellyfin_api():
     raise SystemExit("timed out waiting for Jellyfin")
 
 
+def jellyfin_sign_in(api, env):
+    auth = api.post("/Users/AuthenticateByName", {"Username": env["ADMIN_USER"], "Pw": env["ADMIN_PASSWORD"]})
+    api.headers["Authorization"] = f'{JELLYFIN_AUTH}, Token="{auth["AccessToken"]}"'
+    return api
+
+
+def restart_jellyfin(env):
+    subprocess.run(["docker", "restart", "jellyfin"], check=True, capture_output=True)
+    return jellyfin_sign_in(jellyfin_api(), env)
+
+
 def setup_jellyfin(env):
     log("jellyfin")
     # Direct port, not Caddy: a fresh Jellyfin only answers at / until its base URL is set.
@@ -421,18 +439,18 @@ def setup_jellyfin(env):
         api.post("/Startup/RemoteAccess", {"EnableRemoteAccess": True, "EnableAutomaticPortMapping": False})
         api.post("/Startup/Complete")
 
-    def sign_in():
-        auth = api.post("/Users/AuthenticateByName", {"Username": env["ADMIN_USER"], "Pw": env["ADMIN_PASSWORD"]})
-        api.headers["Authorization"] = f'{JELLYFIN_AUTH}, Token="{auth["AccessToken"]}"'
-
-    sign_in()
+    jellyfin_sign_in(api, env)
     network = api.get("/System/Configuration/network")
     if network.get("BaseUrl") != JELLYFIN_BASE:
         network["BaseUrl"] = JELLYFIN_BASE
         api.post("/System/Configuration/network", network)
-        subprocess.run(["docker", "restart", "jellyfin"], check=True, capture_output=True)
-        api = jellyfin_api()
-        sign_in()
+        api = restart_jellyfin(env)
+
+    # Shown by Jellyfin's apps and in Seerr; the default is the container ID.
+    system = api.get("/System/Configuration")
+    if system.get("ServerName") != socket.gethostname():
+        system["ServerName"] = socket.gethostname()
+        api.post("/System/Configuration", system)
 
     # Anything that reads whole files (chapter thumbnails, trickplay) would stream
     # every title from Real-Debrid, so keep it off.
@@ -490,9 +508,11 @@ def setup_seerr(env):
             "serverType": 2, "email": f"{env['ADMIN_USER']}@home-server.local"})
 
     jellyfin = api.get("/api/v1/settings/jellyfin")
-    # Links are relative ("/jellyfin/..."): Seerr sits at / on the same Caddy host, so they
-    # work under whatever name you opened it with (LAN, tailnet short name, .ts.net...).
-    wanted = {"urlBase": JELLYFIN_BASE, "externalHostname": JELLYFIN_BASE}
+    # Links are relative: Seerr sits at / on the same Caddy host, so they work under whatever
+    # name you opened it with (LAN, tailnet short name, .ts.net...). "Play" goes to Seerr's
+    # player, which reads the item ID from the Jellyfin-style link Seerr builds.
+    wanted = {"urlBase": JELLYFIN_BASE, "externalHostname": PLAYER_BASE,
+              "jellyfinForgotPasswordUrl": f"{JELLYFIN_BASE}/web/index.html#!/forgotpassword.html"}
     if any(jellyfin.get(k) != v for k, v in wanted.items()):
         editable = ("ip", "port", "useSsl", "urlBase", "externalHostname", "jellyfinForgotPasswordUrl", "apiKey")
         api.post("/api/v1/settings/jellyfin", {**{k: jellyfin[k] for k in editable if k in jellyfin}, **wanted})
@@ -527,6 +547,29 @@ def setup_seerr(env):
     api.post("/api/v1/settings/initialize")
 
 
+# --- Seerr's player ----------------------------------------------------------
+
+def setup_player(env):
+    """/play: the page Seerr's Play button opens. Its server checks the Seerr session and signs
+    that user's Jellyfin account in through Quick Connect, approved with this API key."""
+    log("player")
+    api = jellyfin_sign_in(jellyfin_api(), env)
+    system = api.get("/System/Configuration")
+    if not system.get("QuickConnectAvailable"):
+        system["QuickConnectAvailable"] = True
+        api.post("/System/Configuration", system)
+
+    keys = api.get("/Auth/Keys")["Items"]
+    if not env.get("JELLYFIN_API_KEY") or not by(keys, "AccessToken", env["JELLYFIN_API_KEY"]):
+        key = by(keys, "AppName", PLAYER_KEY_NAME)
+        if not key:
+            api.post(f"/Auth/Keys?{urllib.parse.urlencode({'app': PLAYER_KEY_NAME})}")
+            key = by(api.get("/Auth/Keys")["Items"], "AppName", PLAYER_KEY_NAME)
+        set_env("JELLYFIN_API_KEY", key["AccessToken"])
+    # Recreates the container if the key changed.
+    subprocess.run(["docker", "compose", "up", "-d", "player"], cwd=ROOT, check=True)
+
+
 def main():
     env = prepare_env()
     render_decypharr_config(env)
@@ -538,6 +581,7 @@ def main():
     setup_prowlarr(env)
     setup_jellyfin(env)
     setup_seerr(env)
+    setup_player(env)
     log("done")
 
 

@@ -1,4 +1,4 @@
-# One address for everything: http://<server>/ (Seerr), /jellyfin, /radarr, /sonarr,
+# One address for everything: http://<server>/ (Seerr), /play (Seerr's player), /jellyfin, /radarr, /sonarr,
 # /prowlarr, /decypharr. Each app is configured with the matching base URL.
 # LAN/tailnet only: never forward port 80 from your router.
 {
@@ -32,6 +32,10 @@
 			# Decypharr 2.7 leaves its url_base off its own redirects (/, /login, /register).
 			header_down Location ^/(login|register)?(\?.*)?$ /decypharr/$1$2
 		}
+	}
+	# Seerr's Play button lands here (its Jellyfin external URL is /play).
+	handle /play* {
+		reverse_proxy player:8000
 	}
 	# Seerr can't run under a sub-path, so it gets the root.
 	handle {

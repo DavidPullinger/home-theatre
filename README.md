@@ -25,6 +25,7 @@ on the LAN (`<server>.local`) and over Tailscale (`<server>` or its `.ts.net` na
 | Path | Service | Purpose |
 |---|---|---|
 | `/` | Seerr | Discover & request |
+| `/play` | Seerr's player | Where Seerr's "Play" button goes: films play, series list their episodes |
 | `/jellyfin` | Jellyfin | Library + playback (also on port 8096 for TV/phone apps) |
 | `/radarr`, `/sonarr` | Radarr / Sonarr | Movies / series automation |
 | `/prowlarr` | Prowlarr | Indexers, synced to Radarr/Sonarr |
@@ -39,6 +40,29 @@ whichever name you opened Seerr with. Keep port 80 off the internet (no router p
 To skip the Radarr/Sonarr/Prowlarr login, list the names/IPs you use to reach the server in
 `TRUSTED_HOSTNAMES` and re-run `bootstrap.py`. Behind Caddy every LAN or tailnet client counts as
 local; with the list set, the arrs refuse any host name that isn't on it.
+
+## Watching
+
+Browse and request in Seerr as usual. On anything in the library, Seerr's **Play on Jellyfin**
+button opens Seerr's player (`/play`, code in [`player/`](player/)) instead of Jellyfin's web UI:
+
+- **Films** start playing straight away, from where you left off.
+- **Series** open a Seerr-style page with seasons and episodes (watched ticks, progress bars,
+  "Resume S1 E3"). The next episode starts on its own after a 10-second countdown.
+- Controls: audio and subtitle tracks, full screen, keyboard (space, ←/→ 10 s, ↑/↓ volume, F, M,
+  C for subtitles, N for the next episode).
+
+There's no second login. The player's server checks your Seerr session and signs your linked
+Jellyfin account in through Quick Connect, approved with `JELLYFIN_API_KEY` (bootstrap creates it).
+The browser only ever gets its own user's token. Progress and watched state are saved in
+Jellyfin, so Jellyfin's TV/phone apps pick up where you stopped.
+
+Video comes from Jellyfin as-is where the browser can decode it: mkv files are repackaged to
+HLS with the video copied, and only the audio converted if needed (e.g. E-AC-3 → AAC on Chrome).
+Embedded subtitles are the exception: the first time you turn one on, Jellyfin reads the whole
+file from Real-Debrid to extract them (a couple of minutes for an episode), then caches them.
+
+Jellyfin's own UI stays at `/jellyfin` for admin.
 
 ## Choices baked into bootstrap.py
 
