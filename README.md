@@ -125,7 +125,7 @@ sudo tailscale up
 ## Day to day
 
 ```bash
-./scripts/sync.sh --up      # from your laptop: push repo changes and restart changed services
+HOST=user@myserver ./scripts/sync.sh --up   # from another machine: push repo changes, restart changed services
 docker restart caddy        # on the server, after editing Caddyfile
 ```
 
