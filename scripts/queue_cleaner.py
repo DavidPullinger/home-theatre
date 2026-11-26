@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Replace downloads that Real-Debrid has dropped.
+"""Replace downloads that Real-Debrid has dropped or that never start.
 
 When Real-Debrid deletes a torrent it couldn't fetch (an uncached torrent with no
 reachable seeders), Decypharr reports it to Radarr/Sonarr as a qBittorrent "error".
@@ -10,6 +10,9 @@ errorMessage).
 Every INTERVAL seconds this checks both queues. An item still showing the error
 after GRACE seconds is removed with "blocklist", which makes the arr search for a
 different release, the same as Activity -> Queue -> Remove -> Blocklist Release.
+
+A download that makes no progress for STALL_MINUTES (Real-Debrid doesn't have it cached
+and nobody is sharing it, so it sits at 0% for good) is replaced the same way.
 
 Every MISSING_SEARCH_HOURS it also runs "Search all missing" in both (Wanted -> Missing).
 The arrs search once when something is added, then only look at newly posted releases,
@@ -31,6 +34,7 @@ APPS = {
 MATCH = "qbittorrent is reporting an error"
 INTERVAL = int(os.environ.get("INTERVAL", "300"))
 GRACE = int(os.environ.get("GRACE", "600"))  # ride out brief Real-Debrid API hiccups
+STALL_MINUTES = float(os.environ.get("STALL_MINUTES", "30"))  # 0 turns it off
 MISSING_SEARCH_HOURS = float(os.environ.get("MISSING_SEARCH_HOURS", "24"))
 MISSING_COMMANDS = {"sonarr": {"name": "MissingEpisodeSearch", "monitored": True},
                     "radarr": {"name": "MissingMoviesSearch"}}
@@ -62,8 +66,29 @@ def errored(item):
     return any(MATCH in t.lower() for t in texts)
 
 
-def sweep(first_seen, now):
-    """One pass over every arr; returns the download IDs still being watched."""
+def finished(item):
+    return item.get("size", 0) > 0 and item.get("sizeleft", 0) == 0
+
+
+def replace(app, base, key, item, why):
+    """Remove with "Blocklist Release" so the arr searches for another; True if done."""
+    title = item.get("title", "?")
+    try:
+        # One record per episode can share a download (season packs): removing one removes it.
+        call(base, key, "DELETE", f"/queue/{item['id']}?removeFromClient=true&blocklist=true&skipRedownload=false")
+        log(f"{app}: blocklisted '{title}' ({why}) and searching for another release")
+        return True
+    except (urllib.error.URLError, TimeoutError) as exc:
+        log(f"{app}: could not remove '{title}' ({exc})")
+        return False
+
+
+def sweep(first_seen, progress, now):
+    """One pass over every arr; returns the download IDs still being watched.
+
+    first_seen: download ID -> when it was first seen with the error.
+    progress: download ID -> (bytes left, when that last changed).
+    """
     watching = set()
     for app, (base, key) in APPS.items():
         if not key:
@@ -76,9 +101,23 @@ def sweep(first_seen, now):
         handled = set()
         for item in items:
             download_id = item.get("downloadId") or f"queue-{item['id']}"
-            if not errored(item) or download_id in handled:
+            if download_id in handled:
                 continue
             handled.add(download_id)
+            if not errored(item):
+                # (No downloadId: not sent to the client yet, e.g. held by a delay profile.)
+                if not STALL_MINUTES or finished(item) or not item.get("downloadId"):
+                    continue
+                left = item.get("sizeleft", 0)
+                last_left, since = progress.get(download_id, (None, now))
+                if left != last_left:
+                    since = now if last_left is not None else since
+                progress[download_id] = (left, since)
+                watching.add(download_id)
+                if now - since >= STALL_MINUTES * 60 and replace(
+                        app, base, key, item, f"no progress for {STALL_MINUTES:g} min"):
+                    watching.discard(download_id)
+                continue
             seen = first_seen.setdefault(download_id, now)
             watching.add(download_id)
             title = item.get("title", "?")
@@ -86,14 +125,8 @@ def sweep(first_seen, now):
                 if seen == now:
                     log(f"{app}: '{title}' reports a download error; replacing it in {GRACE // 60} min if it stays")
                 continue
-            try:
-                # One record per episode can share a download (season packs): removing one removes it.
-                call(base, key, "DELETE", f"/queue/{item['id']}?removeFromClient=true&blocklist=true&skipRedownload=false")
-                log(f"{app}: blocklisted '{title}' and searching for another release")
-            except (urllib.error.URLError, TimeoutError) as exc:
-                log(f"{app}: could not remove '{title}' ({exc})")
-                continue
-            watching.discard(download_id)
+            if replace(app, base, key, item, "download error"):
+                watching.discard(download_id)
     return watching
 
 
@@ -110,14 +143,16 @@ def search_missing():
 
 def main():
     log(f"watching {', '.join(a for a, (_, k) in APPS.items() if k)} every {INTERVAL}s (grace {GRACE}s)"
+        + (f", stalled after {STALL_MINUTES:g} min" if STALL_MINUTES else "")
         + (f", missing search every {MISSING_SEARCH_HOURS:g} h" if MISSING_SEARCH_HOURS else ""))
-    first_seen = {}
+    first_seen, progress = {}, {}
     # First missing search an hour after start (not on every restart), then every MISSING_SEARCH_HOURS.
     next_missing = time.time() + 3600
     while True:
         now = time.time()
-        watching = sweep(first_seen, now)
+        watching = sweep(first_seen, progress, now)
         first_seen = {k: v for k, v in first_seen.items() if k in watching}
+        progress = {k: v for k, v in progress.items() if k in watching}
         if MISSING_SEARCH_HOURS and now >= next_missing:
             search_missing()
             next_missing = now + MISSING_SEARCH_HOURS * 3600

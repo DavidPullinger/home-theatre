@@ -30,7 +30,7 @@ on the LAN (`<server>.local`) and over Tailscale (`<server>` or its `.ts.net` na
 | `/prowlarr` | Prowlarr | Indexers, synced to Radarr/Sonarr |
 | `/decypharr` | Decypharr | Fake qBittorrent → Real-Debrid, FUSE mount (WebDAV at `/decypharr/webdav/`) |
 | (internal) | FlareSolverr | Cloudflare bypass for some indexers |
-| (internal) | queue-cleaner | Replaces downloads Real-Debrid dropped (`scripts/queue_cleaner.py`) |
+| (internal) | queue-cleaner | Replaces downloads Real-Debrid dropped or never started (`scripts/queue_cleaner.py`) |
 
 Log in everywhere with `ADMIN_USER` / `ADMIN_PASSWORD` from `.env` (Seerr: "Sign in with Jellyfin").
 Seerr's "Open in Radarr/Sonarr" and "Play on Jellyfin" links are relative, so they work under
@@ -68,8 +68,9 @@ Jellyfin's own UI stays at `/jellyfin` for admin. To go back to upstream Seerr, 
 
 - **Quality**: one "4K (1080p fallback)" profile; no remuxes; AI-upscaled releases rejected.
 - **Minimum seeders**: `MIN_SEEDERS` (default 5), via Prowlarr's app profile. Indexer counts can
-  be stale or made up; if a grab sits at 0% in Radarr/Sonarr's queue, remove it there with
-  "Blocklist release" and it searches again.
+  be stale or made up, so a grab can sit at 0% for good (not cached on Real-Debrid, nobody
+  sharing it). The `queue-cleaner` replaces a download that has made no progress for
+  `STALL_MINUTES` (default 30; 0 turns it off), the same way as dropped torrents below.
 - **Dropped torrents**: Real-Debrid deletes uncached torrents it can't fetch (no reachable seeders),
   which Radarr/Sonarr show as "qBittorrent is reporting an error" and never retry. The
   `queue-cleaner` container checks both queues every 5 minutes; if an item still shows that error

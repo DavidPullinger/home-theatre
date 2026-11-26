@@ -126,7 +126,7 @@ services:
       - *media-volume
     restart: unless-stopped
 
-  # Blocklists and re-searches downloads Real-Debrid dropped (see scripts/queue_cleaner.py).
+  # Blocklists and re-searches downloads Real-Debrid dropped or never started (see scripts/queue_cleaner.py).
   queue-cleaner:
     image: python:3.13-alpine
     container_name: queue-cleaner
@@ -138,6 +138,7 @@ services:
       RADARR_API_KEY: ${RADARR_API_KEY}
       SONARR_API_KEY: ${SONARR_API_KEY}
       MISSING_SEARCH_HOURS: ${MISSING_SEARCH_HOURS:-24}
+      STALL_MINUTES: ${STALL_MINUTES:-30}
     volumes:
       - ./scripts/queue_cleaner.py:/queue_cleaner.py:ro
     command: ["python3", "-I", "/queue_cleaner.py"]
