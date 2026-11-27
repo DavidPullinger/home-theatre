@@ -51,7 +51,10 @@ service, so its config, URLs and the rest of this README are unchanged:
 - **Play / Resume** on film and series pages ("Resume S1 E3"), **Play** on title cards (hover),
   and Play with a progress bar and Watched tick on every episode in the season list.
 - The player opens full screen over Seerr: audio and subtitle tracks, full screen, next episode
-  with a 10-second countdown, keyboard (space, ←/→ 10 s, ↑/↓ volume, F, M, C subtitles, N next).
+  with an "Up next" countdown, keyboard (space, ←/→ 10 s, ↑/↓ volume, F, M, C subtitles, N next).
+- Options in `.env` (apply with `docker compose up -d seerr`): `WATCH_BLUR_UNWATCHED` blurs
+  unwatched episodes in the season list; `WATCH_NEXT_UP_BEFORE_END` shows "Up next" that many
+  seconds before the end (0 = at the end); `WATCH_NEXT_UP_COUNTDOWN` is its countdown (default 10).
 
 There's no second login. Seerr signs your linked Jellyfin account in through Quick Connect
 (bootstrap turns it on), approved with Seerr's own Jellyfin API key, which stays on the server.

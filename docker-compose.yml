@@ -109,6 +109,10 @@ services:
     environment:
       LOG_LEVEL: info
       TZ: ${TZ}
+      # Sightseerr player options (ignored by upstream Seerr); see .env.example.
+      WATCH_BLUR_UNWATCHED: ${WATCH_BLUR_UNWATCHED:-false}
+      WATCH_NEXT_UP_BEFORE_END: ${WATCH_NEXT_UP_BEFORE_END:-0}
+      WATCH_NEXT_UP_COUNTDOWN: ${WATCH_NEXT_UP_COUNTDOWN:-10}
     volumes:
       - ./services/seerr/config:/app/config
     restart: unless-stopped
