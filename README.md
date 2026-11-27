@@ -24,7 +24,7 @@ on the LAN (`<server>.local`) and over Tailscale (`<server>` or its `.ts.net` na
 
 | Path | Service | Purpose |
 |---|---|---|
-| `/` | Seerr | Discover, request and watch (a fork with a built-in player) |
+| `/` | Seerr ([Sightseerr](https://github.com/DavidPullinger/sightseerr)) | Discover, request and watch (Seerr with a built-in player) |
 | `/jellyfin` | Jellyfin | Library + playback (also on port 8096 for TV/phone apps) |
 | `/radarr`, `/sonarr` | Radarr / Sonarr | Movies / series automation |
 | `/prowlarr` | Prowlarr | Indexers, synced to Radarr/Sonarr |
@@ -42,8 +42,9 @@ local; with the list set, the arrs refuse any host name that isn't on it.
 
 ## Watching
 
-Seerr here is a fork with playback built in ([DavidPullinger/seerr](https://github.com/DavidPullinger/seerr),
-branch `home-theatre`, image `ghcr.io/davidpullinger/seerr:home-theatre`; see its `HOME-THEATRE.md`):
+The request UI is [Sightseerr](https://github.com/DavidPullinger/sightseerr), a fork of Seerr with
+playback built in (image `ghcr.io/davidpullinger/sightseerr:latest`). It still runs as the `seerr`
+service, so its config, URLs and the rest of this README are unchanged:
 
 - **Continue Watching** at the top of Discover: films and episodes in progress, then the next
   episode of series you're watching. Click one to play.

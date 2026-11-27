@@ -95,10 +95,10 @@ services:
       - *media-volume
     restart: unless-stopped
 
-  # Seerr with playback built in (Continue Watching, in-app player): github.com/DavidPullinger/seerr,
-  # branch home-theatre. Set SEERR_IMAGE=ghcr.io/seerr-team/seerr:latest for upstream Seerr.
+  # Sightseerr: Seerr with playback built in (Continue Watching, in-app player),
+  # github.com/DavidPullinger/sightseerr. Set SEERR_IMAGE=ghcr.io/seerr-team/seerr:latest for upstream Seerr.
   seerr:
-    image: ${SEERR_IMAGE:-ghcr.io/davidpullinger/seerr:home-theatre}
+    image: ${SEERR_IMAGE:-ghcr.io/davidpullinger/sightseerr:latest}
     init: true
     user: ${PUID}:${PGID}
     container_name: seerr
