@@ -19,6 +19,8 @@ The arrs search once when something is added, then only look at newly posted rel
 so an episode whose releases were all refused (Real-Debrid blocks some torrents: 451)
 would otherwise stay missing for good.
 
+Each replacement is also sent to ntfy when NTFY_TOPIC is set (see .env.example).
+
 Runs as the queue-cleaner container (docker-compose.yml); output: docker logs queue-cleaner
 """
 import json
@@ -36,12 +38,30 @@ INTERVAL = int(os.environ.get("INTERVAL", "300"))
 GRACE = int(os.environ.get("GRACE", "600"))  # ride out brief Real-Debrid API hiccups
 STALL_MINUTES = float(os.environ.get("STALL_MINUTES", "30"))  # 0 turns it off
 MISSING_SEARCH_HOURS = float(os.environ.get("MISSING_SEARCH_HOURS", "24"))
+NTFY_URL = os.environ.get("NTFY_URL", "").rstrip("/")
+NTFY_TOPIC = os.environ.get("NTFY_TOPIC", "")
+NTFY_TOKEN = os.environ.get("NTFY_TOKEN", "")
 MISSING_COMMANDS = {"sonarr": {"name": "MissingEpisodeSearch", "monitored": True},
                     "radarr": {"name": "MissingMoviesSearch"}}
 
 
 def log(msg):
     print(time.strftime("%Y-%m-%d %H:%M:%S"), msg, flush=True)
+
+
+def notify(title, message):
+    """Post to ntfy (JSON publishing, so any characters work). Never fails the sweep."""
+    if not NTFY_URL or NTFY_TOPIC in ("", "off"):
+        return
+    headers = {"Content-Type": "application/json"}
+    if NTFY_TOKEN:
+        headers["Authorization"] = f"Bearer {NTFY_TOKEN}"
+    body = {"topic": NTFY_TOPIC, "title": title, "message": message, "tags": ["recycle"], "priority": 2}
+    try:
+        urllib.request.urlopen(urllib.request.Request(
+            NTFY_URL, data=json.dumps(body).encode(), headers=headers, method="POST"), timeout=15).close()
+    except (urllib.error.URLError, TimeoutError) as exc:
+        log(f"ntfy: could not send ({exc})")
 
 
 def call(base, key, method, path, body=None):
@@ -77,6 +97,7 @@ def replace(app, base, key, item, why):
         # One record per episode can share a download (season packs): removing one removes it.
         call(base, key, "DELETE", f"/queue/{item['id']}?removeFromClient=true&blocklist=true&skipRedownload=false")
         log(f"{app}: blocklisted '{title}' ({why}) and searching for another release")
+        notify(f"{app.capitalize()}: replacing a download", f"{title}\n{why[0].upper()}{why[1:]}; searching for another release.")
         return True
     except (urllib.error.URLError, TimeoutError) as exc:
         log(f"{app}: could not remove '{title}' ({exc})")
@@ -144,7 +165,8 @@ def search_missing():
 def main():
     log(f"watching {', '.join(a for a, (_, k) in APPS.items() if k)} every {INTERVAL}s (grace {GRACE}s)"
         + (f", stalled after {STALL_MINUTES:g} min" if STALL_MINUTES else "")
-        + (f", missing search every {MISSING_SEARCH_HOURS:g} h" if MISSING_SEARCH_HOURS else ""))
+        + (f", missing search every {MISSING_SEARCH_HOURS:g} h" if MISSING_SEARCH_HOURS else "")
+        + (", notifying via ntfy" if NTFY_URL and NTFY_TOPIC not in ("", "off") else ""))
     first_seen, progress = {}, {}
     # First missing search an hour after start (not on every restart), then every MISSING_SEARCH_HOURS.
     next_missing = time.time() + 3600

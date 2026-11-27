@@ -139,6 +139,9 @@ services:
       SONARR_API_KEY: ${SONARR_API_KEY}
       MISSING_SEARCH_HOURS: ${MISSING_SEARCH_HOURS:-24}
       STALL_MINUTES: ${STALL_MINUTES:-30}
+      NTFY_URL: ${NTFY_URL:-https://ntfy.sh}
+      NTFY_TOPIC: ${NTFY_TOPIC:-}
+      NTFY_TOKEN: ${NTFY_TOKEN:-}
     volumes:
       - ./scripts/queue_cleaner.py:/queue_cleaner.py:ro
     command: ["python3", "-I", "/queue_cleaner.py"]

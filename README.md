@@ -89,6 +89,21 @@ Jellyfin's own UI stays at `/jellyfin` for admin. To go back to upstream Seerr, 
   `limit`: with one set, the mount shows only that many of the newest Real-Debrid torrents, and
   older library files vanish (broken symlinks) as new ones arrive.
 
+## Notifications
+
+Phone notifications go through [ntfy](https://ntfy.sh). `bootstrap.py` puts a random
+`NTFY_TOPIC` in `.env` and prints it at the end. Install the ntfy app (iOS/Android) and subscribe
+to that topic on `NTFY_URL` (ntfy.sh by default). Anyone who knows the topic can read it, so
+keep it to yourself. You get:
+
+- **Radarr/Sonarr**: a download that needs a manual import (e.g. "Unable to parse file"), and
+  health errors.
+- **Seerr**: a request that failed.
+- **queue-cleaner**: each download it replaced (low priority, so it arrives silently).
+
+`NTFY_TOPIC=off` and a bootstrap run turn notifications off. For your own ntfy server, set `NTFY_URL`
+(and `NTFY_TOKEN` if it needs a login).
+
 ## Paths
 
 Every media-aware container sees `DATA_DIR` (default `/mnt/home-server`) at the same path as the

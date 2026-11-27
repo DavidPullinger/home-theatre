@@ -14,6 +14,8 @@ Steps:
   6. Jellyfin: startup wizard (admin from .env), /jellyfin base URL, libraries, NVENC transcoding.
   7. Seerr: sign in with the Jellyfin admin, libraries, Radarr/Sonarr, relative links via Caddy;
      Quick Connect on in Jellyfin (Seerr's built-in player signs users in with it).
+  8. Notifications via ntfy (NTFY_TOPIC): Radarr/Sonarr manual imports and health errors,
+     failed Seerr requests. (queue-cleaner posts its replacements itself.)
 """
 import http.cookiejar
 import json
@@ -61,6 +63,10 @@ def internal_url(app):
 # Host names the containers use to reach the arrs; always allowed when TRUSTED_HOSTNAMES is set.
 INTERNAL_HOSTS = ["localhost", "127.0.0.1", "radarr", "sonarr", "prowlarr"]
 
+# Seerr Notification.MEDIA_FAILED. Not MEDIA_AVAILABLE: most requests come from pressing Play,
+# so you're already watching when it arrives.
+SEERR_NOTIFY_TYPES = 16
+
 # Seerr DiscoverSliderType.RECENT_REQUESTS
 SEERR_RECENT_REQUESTS = 2
 
@@ -107,6 +113,9 @@ def prepare_env():
     for key in ("RADARR_API_KEY", "SONARR_API_KEY", "PROWLARR_API_KEY"):
         if not env.get(key):
             set_env(key, secrets.token_hex(16))
+    if not env.get("NTFY_TOPIC"):
+        # Topics are public to anyone who knows the name, so make it unguessable.
+        set_env("NTFY_TOPIC", f"home-server-{secrets.token_urlsafe(12).replace('_', '').replace('-', '')}")
     env = read_env(ENV_FILE)
     missing = [k for k in ("ADMIN_USER", "ADMIN_PASSWORD", "REAL_DEBRID_API_KEY") if not env.get(k)]
     if missing:
@@ -561,6 +570,51 @@ def setup_seerr(env):
         api.post("/api/v1/settings/discover", sliders)  # posted in order, so order is kept
 
 
+# --- Notifications (ntfy) ----------------------------------------------------
+
+def ntfy_enabled(env):
+    return bool(env.get("NTFY_URL")) and env.get("NTFY_TOPIC", "") not in ("", "off")
+
+
+def setup_notifications(env):
+    log("notifications (ntfy)")
+    on = ntfy_enabled(env)
+    url, topic, token = env.get("NTFY_URL", "").rstrip("/"), env.get("NTFY_TOPIC", ""), env.get("NTFY_TOKEN", "")
+
+    # Radarr/Sonarr: a release needs a manual import ("Unable to parse file" and the like),
+    # or a health check fails (errors only, not warnings).
+    events = {"onManualInteractionRequired", "onHealthIssue"}
+    for app in ("radarr", "sonarr"):
+        api = Api(f"http://localhost/{app}", {"X-Api-Key": env[f"{app.upper()}_API_KEY"]})
+        existing = by(api.get("/api/v3/notification"), "name", "ntfy")
+        if not on:
+            if existing:
+                api.delete(f"/api/v3/notification/{existing['id']}")
+            continue
+
+        def build(existing, api=api):
+            body = existing or by(api.get("/api/v3/notification/schema"), "implementation", "Ntfy")
+            for flag in [k for k in body if k.startswith("on")]:
+                body[flag] = flag in events
+            body["includeHealthWarnings"] = False
+            return set_fields(body, {"serverUrl": url, "accessToken": token, "topics": [topic],
+                                     "priority": 4, "tags": ["warning"]})
+
+        upsert_provider(api, "/api/v3/notification", "ntfy", build)
+
+    # Seerr: a request that Radarr/Sonarr couldn't take.
+    settings = json.loads((ROOT / "services/seerr/config/settings.json").read_text())
+    seerr = Api("http://localhost", {"X-Api-Key": settings["main"]["apiKey"]})
+    agent = seerr.get("/api/v1/settings/notifications/ntfy")
+    agent.update(enabled=on, types=SEERR_NOTIFY_TYPES if on else 0)
+    agent["options"].update(url=url, topic=topic if on else "", priority=4, authMethodUsernamePassword=False,
+                            authMethodToken=bool(token), token=token)
+    seerr.post("/api/v1/settings/notifications/ntfy", agent)
+
+    if on:
+        print(f"   subscribe in the ntfy app: server {url}, topic {topic}")
+
+
 def main():
     env = prepare_env()
     decypharr_changed = render_decypharr_config(env)
@@ -577,6 +631,7 @@ def main():
     setup_prowlarr(env)
     setup_jellyfin(env)
     setup_seerr(env)
+    setup_notifications(env)
     log("done")
 
 
